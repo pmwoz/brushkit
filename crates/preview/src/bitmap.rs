@@ -177,6 +177,22 @@ pub(crate) enum TipSample {
     /// Alpha when the image has it, otherwise inverted luma, so dark is opaque.
     Coverage,
     Luma,
+    /// Inverted luma times alpha, `(255 - luma) * alpha / 255`: dark paints,
+    /// and white or transparent does not. Krita reads a PNG tip, and the
+    /// colour tip of a `.gbr`, so.
+    InkTimesAlpha,
+}
+
+/// The one byte a tip keeps of a pixel.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Plane {
+    Luma,
+    Alpha,
+    InkTimesAlpha,
+}
+
+fn ink_times_alpha(luma: u8, alpha: u8) -> u8 {
+    ((u32::from(255 - luma) * u32::from(alpha) + 127) / 255) as u8
 }
 
 /// One byte per pixel, written over the front of the decoded buffer so the tip
@@ -189,13 +205,22 @@ pub(crate) fn tip_plane(image: DecodedImage, sample: TipSample) -> Vec<u8> {
     const CHUNK: usize = 4096;
     let format = image.format;
     let bytes_per_pixel = format.bytes_per_pixel();
-    let coverage = matches!(sample, TipSample::Coverage);
-    let alpha = coverage && format.color_type().has_alpha();
+    let has_alpha = format.color_type().has_alpha();
+    let plane = match (sample, has_alpha) {
+        (TipSample::Coverage, true) => Plane::Alpha,
+        (TipSample::InkTimesAlpha, true) => Plane::InkTimesAlpha,
+        _ => Plane::Luma,
+    };
+    let invert = !has_alpha && !matches!(sample, TipSample::Luma);
     let mut raw = image.bytes;
     let pixels = raw.len() / bytes_per_pixel;
-    if alpha && matches!(format, PixelFormat::La8 | PixelFormat::Rgba8) {
+    if plane == Plane::Alpha && matches!(format, PixelFormat::La8 | PixelFormat::Rgba8) {
         for i in 0..pixels {
             raw[i] = raw[i * bytes_per_pixel + bytes_per_pixel - 1];
+        }
+    } else if plane == Plane::InkTimesAlpha && matches!(format, PixelFormat::La8) {
+        for i in 0..pixels {
+            raw[i] = ink_times_alpha(raw[i * 2], raw[i * 2 + 1]);
         }
     } else if bytes_per_pixel > 1 {
         // Chunk `start..end` is written to bytes `start..end`, which precede
@@ -203,21 +228,21 @@ pub(crate) fn tip_plane(image: DecodedImage, sample: TipSample) -> Vec<u8> {
         for start in (0..pixels).step_by(CHUNK) {
             let end = (start + CHUNK).min(pixels);
             let chunk = &raw[start * bytes_per_pixel..end * bytes_per_pixel];
-            let plane = convert_chunk(format, alpha, chunk);
-            raw[start..end].copy_from_slice(&plane);
+            let converted = convert_chunk(format, plane, chunk);
+            raw[start..end].copy_from_slice(&converted);
         }
     }
     raw.truncate(pixels);
     raw.shrink_to_fit();
-    if coverage && !alpha {
+    if invert {
         raw.iter_mut().for_each(|v| *v = 255 - *v);
     }
     raw
 }
 
-/// One byte per pixel of `chunk`, alpha when `alpha` and luma otherwise,
-/// through a one-row image so `image` does the conversion.
-fn convert_chunk(format: PixelFormat, alpha: bool, chunk: &[u8]) -> Vec<u8> {
+/// One byte per pixel of `chunk`, as `plane` picks it, through a one-row
+/// image so `image` does the conversion.
+fn convert_chunk(format: PixelFormat, plane: Plane, chunk: &[u8]) -> Vec<u8> {
     use image::DynamicImage::*;
     let width = (chunk.len() / format.bytes_per_pixel()) as u32;
     let u8s = || chunk.to_vec();
@@ -242,11 +267,17 @@ fn convert_chunk(format: PixelFormat, alpha: bool, chunk: &[u8]) -> Vec<u8> {
         PixelFormat::Rgba32F => ImageBuffer::from_raw(width, 1, f32s()).map(ImageRgba32F),
     }
     .expect("a chunk holds whole pixels");
-    if alpha {
-        let luma_alpha = pixels.into_luma_alpha8().into_raw();
-        luma_alpha.into_iter().skip(1).step_by(2).collect()
-    } else {
-        pixels.into_luma8().into_raw()
+    match plane {
+        Plane::Luma => pixels.into_luma8().into_raw(),
+        Plane::Alpha => {
+            let luma_alpha = pixels.into_luma_alpha8().into_raw();
+            luma_alpha.into_iter().skip(1).step_by(2).collect()
+        }
+        Plane::InkTimesAlpha => {
+            let luma_alpha = pixels.into_luma_alpha8().into_raw();
+            let pairs = luma_alpha.as_chunks::<2>().0;
+            pairs.iter().map(|&[l, a]| ink_times_alpha(l, a)).collect()
+        }
     }
 }
 
@@ -965,6 +996,13 @@ mod tip_image_tests {
                 luma.into_iter().map(|v| 255 - v).collect::<Vec<_>>()
             };
             let luma = image.to_luma8().into_raw();
+            let ink = if image.color().has_alpha() {
+                let pixels = image.to_luma_alpha8();
+                let ink = |l: u8, a: u8| ((u32::from(255 - l) * u32::from(a) + 127) / 255) as u8;
+                pixels.pixels().map(|p| ink(p.0[0], p.0[1])).collect()
+            } else {
+                luma.iter().map(|v| 255 - v).collect::<Vec<_>>()
+            };
             let decoded = |image: &image::DynamicImage| DecodedImage {
                 width: image.width(),
                 height: image.height(),
@@ -980,6 +1018,11 @@ mod tip_image_tests {
                 tip_plane(decoded(&image), TipSample::Luma),
                 luma,
                 "luma {name}"
+            );
+            assert_eq!(
+                tip_plane(decoded(&image), TipSample::InkTimesAlpha),
+                ink,
+                "ink times alpha {name}"
             );
             if !matches!(format, PixelFormat::Rgb32F | PixelFormat::Rgba32F) {
                 let mut png = std::io::Cursor::new(Vec::new());
