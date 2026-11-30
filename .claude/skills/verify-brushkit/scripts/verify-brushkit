@@ -41,11 +41,12 @@ doctor() {
     status=1
   fi
   if [[ -n "${BRUSHKIT_CORPUS_DIR:-}" && -d "$BRUSHKIT_CORPUS_DIR" ]]; then
-    local abr brushset brush
-    abr=$(find -L "$BRUSHKIT_CORPUS_DIR" -type f -iname '*.abr' | wc -l | tr -d ' ')
-    brushset=$(find -L "$BRUSHKIT_CORPUS_DIR" -type f -iname '*.brushset' | wc -l | tr -d ' ')
-    brush=$(find -L "$BRUSHKIT_CORPUS_DIR" -type f -iname '*.brush' | wc -l | tr -d ' ')
-    echo "corpus:    $BRUSHKIT_CORPUS_DIR ($abr .abr, $brushset .brushset, $brush .brush)"
+    local counts=() ext n
+    for ext in abr brushset brush kpp myb bundle gbr gih; do
+      n=$(find -L "$BRUSHKIT_CORPUS_DIR" -type f -iname "*.$ext" | wc -l | tr -d ' ')
+      counts+=("$n .$ext")
+    done
+    echo "corpus:    $BRUSHKIT_CORPUS_DIR ($(IFS=,; echo "${counts[*]}" | sed 's/,/, /g'))"
   else
     echo "corpus:    BRUSHKIT_CORPUS_DIR unset or not a directory; only the synthetic fuzz seeds are available"
   fi

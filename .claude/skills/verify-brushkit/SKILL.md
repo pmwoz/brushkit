@@ -1,6 +1,6 @@
 ---
 name: verify-brushkit
-description: Drive the brushkit library the way a downstream Rust consumer does and capture proof. Builds a probe crate that calls the public `brushkit` facade (parse_abr*, preview_abr/brush/brushset, *_first_available, preview with keep_going, contact sheets, procreate::Zip, typed brush descriptors, descriptor dump) on real or synthetic brush files and writes JSON summaries and PNGs. Use to prove a reader or renderer change works on real files, beyond `cargo test`.
+description: Drive the brushkit library the way a downstream Rust consumer does and capture proof. Builds a probe crate that calls the public `brushkit` facade (parse_abr*, preview_abr/brush/brushset, *_first_available, preview with keep_going, Krita previews of .kpp/.myb/.bundle/.gbr/.gih, contact sheets, procreate::Zip, typed brush descriptors, descriptor dump) on real or synthetic brush files and writes JSON summaries and PNGs. Use to prove a reader or renderer change works on real files, beyond `cargo test`.
 ---
 
 # verify-brushkit
@@ -61,7 +61,7 @@ The helper appends `--out <evidence dir>` itself. Commands:
 | Command | Public API called | Flags |
 |---|---|---|
 | `parse` | `abr::parse_abr` or a deferred variant, then `DeferredPack::decode_tip` per brush and `up_front_decoded_len`, and `preview::synthesized_tip_side` per computed preset. Each brush and computed preset carries its `BrushDescriptor` as `Debug` text | `--mode eager\|deferred\|deferred-no-patterns\|all-deferred` (default `eager`) |
-| `preview` | `preview::preview_abr`, `preview_brush` or `preview_brushset`, or the `_first_available` twin with `--first`, or `preview::preview` with a counting `keep_going` with `--stop-after`, then `generate_preview_png` per tip and `generate_contact_sheet_png` | `--kind abr\|brush\|brushset` (default from the file extension, required for extensionless fuzz seeds), `--max-cell N` (default 128), `--first N`, `--stop-after N` |
+| `preview` | `preview::preview_abr`, `preview_brush` or `preview_brushset`, or the `_first_available` twin with `--first`, or `preview::preview` with a counting `keep_going` with `--stop-after`. The Krita kinds always call `preview::preview`. Then `generate_preview_png` per tip and `generate_contact_sheet_png` | `--kind abr\|brush\|brushset\|kpp\|myb\|bundle\|gbr\|gih` (default from the file extension, required for extensionless fuzz seeds), `--max-cell N` (default 128), `--first N`, `--stop-after N` |
 | `zip` | `preview::procreate::Zip::open`, `names`, `members_in_zip_order`, `conflicting_names`, and with `--read` `read_entry` or `read_entry_within` | `--read NAME`, `--limit N` |
 | `dump` | `abr::parse_abr`, then `abr::dump::dump_descriptors` on `raw_desc_block`, serialized by serde | none |
 
@@ -92,8 +92,9 @@ Each run writes `/tmp/verify-brushkit/<RUN_ID>/<label>/` (root overridable with
   `crates/` and `probe/` that has uncommitted changes.
 - `stdout.txt` and `summary.json`: the same JSON, with the library result.
 - `stderr.txt` and `exit_code.txt`.
-- `preview` only: `tips/NNN.png` per available tip, named by entry index, and
-  `sheet.png`, a labeled contact sheet of the available tips.
+- `preview` only: `tips/NNN.png` per available tip, named by entry index,
+  `thumbnails/NNN.png` per Krita preset thumbnail, and `sheet.png`, a labeled
+  contact sheet of the available tips.
 
 Proof standards:
 
@@ -107,7 +108,8 @@ Proof standards:
 - For a fix, capture the same file before and after (`git stash` or a second
   worktree) under two labels and compare the two `summary.json` files.
 - This repository and its pull requests are public, and the corpus is
-  copyrighted. Renders of a real file (`sheet.png`, `tips/*.png`) are copies
+  copyrighted. Renders of a real file (`sheet.png`, `tips/*.png`,
+  `thumbnails/*.png`) are copies
   of it: look at them locally, never attach, commit or post them. Evidence
   posted from a real file is text: counts and dimensions from `summary.json`
   and a description of what `sheet.png` shows. Leave out local paths, corpus

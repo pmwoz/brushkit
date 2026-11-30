@@ -14,7 +14,7 @@ file order.
 - `preview-brushset` returns every member of a `.brushset`, in `brushset.plist` order, with the set name.
 - `preview-brushset-no-plist` falls back to zip order with no set name.
 - `preview-brush` returns the single tip of a `.brush`.
-- `preview-unavailable` reports a tip that cannot be drawn as an entry with one of `NoShapePng`, `UnsupportedTipKind`, `Corrupt`, `MissingTip`, `TooLarge` or `OverBudget`.
+- `preview-unavailable` reports a tip that cannot be drawn as an entry with one of `NoShapePng`, `UnsupportedTipKind`, `Corrupt`, `MissingTip`, `TooLarge` or `OverBudget`. `NoTipShape` is only for Krita files, see [Krita previews](./krita-preview.md).
 - `preview-budget` returns at most `MAX_PREVIEW_BYTES` (256 MiB) of bitmaps per call. Every entry with a tip after the first that does not fit is `OverBudget`.
 - `preview-max-cell` bounds every bitmap side by `max_cell` and keeps a tip that already fits.
 - `preview-source-dims` reports the original raster size independent of `max_cell`.
