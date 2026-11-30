@@ -14,6 +14,10 @@ cargo +nightly fuzz run abr_parse
 cargo +nightly fuzz run preview_abr
 cargo +nightly fuzz run preview_brush
 cargo +nightly fuzz run preview_brushset
+cargo +nightly fuzz run krita_kpp
+cargo +nightly fuzz run krita_bundle
+cargo +nightly fuzz run krita_gimp
+cargo +nightly fuzz run krita_myb
 ```
 
 The preview targets use `max_cell: 8` to exercise decoding and downsampling.
@@ -23,6 +27,13 @@ Each target reads seeds from `fuzz/corpus/<target>`. The ABR seeds are synthetic
 fixtures. The Procreate seeds cover valid ZIP archives, binary plists, PNG
 shapes, missing and corrupt shapes, oversized PNG dimensions, plist depth, and
 shared-object plist expansion.
+The Krita seeds cover `.kpp` presets with a file tip, an auto tip and no
+tip, an unsupported version, a bundle with a linked tip and a MyPaint preset,
+a bundle without a manifest, GIMP tips of both depths and versions, a hose
+that holds fewer cells than it declares, and JSON nested past serde's depth
+limit. The Krita targets
+check what a read returns, such as pixel counts and caps, through
+`fuzz_targets/krita_checks.rs`.
 The `filtered_shape` seed embeds `crates/preview/tests/fixtures/filtered_shape.png`,
 whose IDAT is compressed and whose rows are filtered. The PNG is committed rather
 than generated, so a compressor change does not move its bytes.
@@ -35,7 +46,7 @@ cargo +nightly fuzz run preview_brush -- -runs=0 -timeout=10 -rss_limit_mb=2048 
 cargo +nightly fuzz run preview_brush -- -max_total_time=30 -timeout=10 -rss_limit_mb=2048 -max_len=1048576
 ```
 
-CI runs both commands for all four targets and uploads failure artifacts.
+CI runs both commands for all eight targets and uploads failure artifacts.
 Ordinary `cargo test` replays every corpus file without nightly Rust or
 cargo-fuzz. It also checks generated seed bytes and valid preview output.
 
@@ -53,6 +64,12 @@ the named Procreate seeds. It writes `unavailable_tips`, a v10 pack with a
 readable, an unreadable and a missing tip, into both ABR corpora. It preserves other files,
 including regression inputs. Review and commit the changed seeds with their
 generator changes.
+
+The Krita seeds have their own generator:
+
+```sh
+cargo test -p brushkit-preview --test krita_fuzz_corpus regenerate_krita_fuzz_seeds -- --ignored --exact
+```
 
 ## Reproduce a failure
 

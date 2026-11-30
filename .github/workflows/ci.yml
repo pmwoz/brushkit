@@ -40,7 +40,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [abr_parse, preview_abr, preview_brush, preview_brushset]
+        target: [abr_parse, preview_abr, preview_brush, preview_brushset, krita_kpp, krita_bundle, krita_gimp, krita_myb]
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@nightly
