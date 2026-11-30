@@ -19,6 +19,7 @@
 mod brush;
 mod gimp;
 mod kpp;
+mod mypaint;
 mod png_text;
 mod xml;
 
@@ -29,6 +30,10 @@ pub use gimp::{
 pub use kpp::{
     parse_kpp, KppPreset, KppVersion, ParamValue, Resource, MAX_PRESET_FILE_BYTES,
     MAX_PRESET_PARAMS, MAX_PRESET_RESOURCES, MAX_PRESET_XML_BYTES,
+};
+pub use mypaint::{
+    parse_myb, MyPaintPreset, MyPaintSetting, MAX_MYB_BYTES, MAX_MYPAINT_INPUTS,
+    MAX_MYPAINT_POINTS, MAX_MYPAINT_SETTINGS,
 };
 
 /// Why a Krita file did not read.
