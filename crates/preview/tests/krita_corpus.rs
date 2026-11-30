@@ -2,9 +2,13 @@
 //! unset. The Krita 5.3.1 bundles are found under `krita/`.
 
 use brushkit_preview::krita::{
-    parse_gbr, parse_gih, parse_kpp, parse_myb, Bundle, KppPreset, Preset, Tip, TipSource,
+    parse_gbr, parse_gih, parse_kpp, parse_myb, Bundle, FileFormat, KppPreset, Preset, Tip,
+    TipSource,
 };
 use brushkit_preview::procreate::Zip;
+use brushkit_preview::{
+    preview, Format, PreviewEntry, PreviewOptions, Take, TipPreview, UnavailableReason,
+};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -264,4 +268,209 @@ fn exported_bundle_tips_resolve_or_are_missing() {
     }
     println!("tips: {sources:?}");
     assert!(sources.get("bundled").is_some_and(|&n| n > 0));
+}
+
+/// A bundle preset's paintop, and its tip type when it has a
+/// `brush_definition`, as the reader reads them.
+fn preset_kind(preset: &Preset) -> (String, &'static str) {
+    match preset {
+        Preset::MyPaint(_) => ("mypaintbrush".into(), "none"),
+        Preset::Kpp(preset) => {
+            let tip = preset
+                .brush
+                .as_ref()
+                .map_or("none", |brush| match &brush.tip {
+                    Tip::Auto { .. } => "auto",
+                    Tip::File { format, .. } => match format {
+                        FileFormat::Png => "png",
+                        FileFormat::Gbr => "gbr",
+                        FileFormat::Svg => "svg",
+                        FileFormat::Abr => "abr",
+                    },
+                    Tip::Text { .. } => "text",
+                    Tip::Other(_) => "other",
+                });
+            (preset.paintop_id.clone(), tip)
+        }
+    }
+}
+
+/// An entry's tip as a short label: `drawn`, or the reason it is not.
+fn outcome(entry: &PreviewEntry) -> &'static str {
+    match &entry.tip {
+        TipPreview::Available(_) => "drawn",
+        TipPreview::Unavailable(UnavailableReason::NoTipShape { .. }) => "no tip shape",
+        TipPreview::Unavailable(UnavailableReason::UnsupportedTipKind(kind)) => {
+            assert_eq!(kind, "svg_brush", "{}", entry.name);
+            "svg"
+        }
+        TipPreview::Unavailable(UnavailableReason::MissingTip { .. }) => "missing",
+        TipPreview::Unavailable(reason) => panic!("{}: {reason:?}", entry.name),
+    }
+}
+
+fn tally<'a>(counts: &[(&'a str, &'a str, usize)]) -> BTreeMap<(&'a str, &'a str), usize> {
+    counts.iter().map(|&(a, b, n)| ((a, b), n)).collect()
+}
+
+const OPTS: PreviewOptions = PreviewOptions { max_cell: 64 };
+
+/// The previews of the five bundles Krita 5.3.1 ships or exports: one entry
+/// per listed preset, each drawn or with the reason it is not, and each with
+/// its thumbnail.
+#[test]
+fn krita_5_3_1_bundles_preview_every_listed_preset() {
+    let Some(root) = corpus() else {
+        println!("skip: BRUSHKIT_CORPUS_DIR unset");
+        return;
+    };
+    let mut bundles = Vec::new();
+    for directory in [
+        root.join("krita/krita-5.3.1-exported"),
+        root.join("krita/krita-5.3.1-shipped/bundles"),
+    ] {
+        if !directory.is_dir() {
+            println!("skip: no {}", directory.display());
+            return;
+        }
+        files(&directory, &mut bundles);
+    }
+    bundles.retain(|path| extension(&path.to_string_lossy()) == "bundle");
+    let mut by_paintop: BTreeMap<(String, &str), usize> = BTreeMap::new();
+    let mut by_tip: BTreeMap<(&str, &str), usize> = BTreeMap::new();
+    for path in &bundles {
+        let bytes = std::fs::read(path).expect("bundle is readable");
+        let set = preview(&bytes, Format::Bundle, OPTS, Take::All, &mut || true)
+            .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        let mut bundle = Bundle::open(&bytes).expect("bundle opens");
+        let listed: Vec<String> = bundle.presets().map(|r| r.path.clone()).collect();
+        assert_eq!(listed.len(), set.entries.len(), "{}", path.display());
+        let exported = path.ends_with("krita-5.3.1-shipped-presets.bundle");
+        for (member, entry) in listed.iter().zip(&set.entries) {
+            let (paintop, tip) = preset_kind(&bundle.read_preset(member).expect("preset reads"));
+            let outcome = outcome(entry);
+            assert!(entry.thumbnail.is_some(), "{member} has a thumbnail");
+            assert!(!(exported && outcome == "missing"), "{member}");
+            if let TipPreview::Unavailable(UnavailableReason::NoTipShape { paintop: named }) =
+                &entry.tip
+            {
+                assert_eq!(named, &paintop, "{member}");
+            }
+            if paintop == "roundmarker" {
+                assert_circle(entry);
+            }
+            *by_paintop.entry((paintop, outcome)).or_default() += 1;
+            *by_tip.entry((tip, outcome)).or_default() += 1;
+        }
+    }
+    let by_paintop: BTreeMap<(&str, &str), usize> = by_paintop
+        .iter()
+        .map(|((paintop, outcome), &n)| ((paintop.as_str(), *outcome), n))
+        .collect();
+    // Issue #287's witness counts presets by zip member. Krita_3's
+    // `Special_dyna_dots.kpp`, a dynabrush, is not in its manifest, so
+    // neither Krita nor the preview lists it: 23 presets without a tip shape,
+    // not 24.
+    assert_eq!(
+        by_paintop,
+        tally(&[
+            ("colorsmudge", "drawn", 53),
+            ("curvebrush", "no tip shape", 6),
+            ("deformbrush", "no tip shape", 7),
+            ("duplicate", "drawn", 3),
+            ("experimentbrush", "no tip shape", 4),
+            ("filter", "drawn", 5),
+            ("gridbrush", "no tip shape", 3),
+            ("hairybrush", "drawn", 8),
+            ("hatchingbrush", "drawn", 9),
+            ("mypaintbrush", "no tip shape", 7),
+            ("paintbrush", "drawn", 251),
+            ("paintbrush", "svg", 2),
+            ("particlebrush", "no tip shape", 3),
+            ("roundmarker", "drawn", 5),
+            ("sketchbrush", "drawn", 15),
+            ("spraybrush", "drawn", 9),
+            ("tangentnormal", "drawn", 7),
+        ])
+    );
+    assert_eq!(
+        by_tip,
+        tally(&[
+            ("auto", "drawn", 193),
+            ("gbr", "drawn", 100),
+            ("png", "drawn", 67),
+            ("svg", "svg", 2),
+            ("none", "drawn", 5),
+            ("none", "no tip shape", 30),
+        ])
+    );
+}
+
+/// A round marker's tip: a square with ink at its center and none in its
+/// corners.
+fn assert_circle(entry: &PreviewEntry) {
+    let TipPreview::Available(tip) = &entry.tip else {
+        panic!("{}: {:?}", entry.name, entry.tip);
+    };
+    let (w, h) = (tip.width, tip.height);
+    assert_eq!(w, h, "{}", entry.name);
+    let at = |x: u32, y: u32| tip.data[(y * w + x) as usize];
+    assert_eq!(at(w / 2, h / 2), 255, "{}", entry.name);
+    assert_eq!(
+        [at(0, 0), at(w - 1, 0), at(0, h - 1), at(w - 1, h - 1)],
+        [0; 4]
+    );
+}
+
+/// Every loose `.kpp`, `.myb`, `.gbr` and `.gih` under `krita/` previews as
+/// one entry. A `.kpp` read on its own embeds no tip at version 2.2, so a
+/// file tip of such a preset is missing.
+#[test]
+fn loose_krita_files_preview_as_one_entry() {
+    let Some(root) = corpus() else {
+        println!("skip: BRUSHKIT_CORPUS_DIR unset");
+        return;
+    };
+    let root = root.join("krita");
+    if !root.is_dir() {
+        println!("skip: no {}", root.display());
+        return;
+    }
+    let mut paths = Vec::new();
+    files(&root, &mut paths);
+    let mut counts: BTreeMap<(&str, &str), usize> = BTreeMap::new();
+    for path in &paths {
+        let (format, kind) = match extension(&path.to_string_lossy()).as_str() {
+            "kpp" => (Format::Kpp, "kpp"),
+            "myb" => (Format::Myb, "myb"),
+            "gbr" => (Format::Gbr, "gbr"),
+            "gih" => (Format::Gih, "gih"),
+            _ => continue,
+        };
+        let bytes = std::fs::read(path).expect("corpus file is readable");
+        let set = preview(&bytes, format, OPTS, Take::All, &mut || true)
+            .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        let [entry] = &set.entries[..] else {
+            panic!("{}: {} entries", path.display(), set.entries.len());
+        };
+        assert_eq!(
+            entry.thumbnail.is_some(),
+            kind == "kpp",
+            "{}",
+            path.display()
+        );
+        *counts.entry((kind, outcome(entry))).or_default() += 1;
+    }
+    assert_eq!(
+        counts,
+        tally(&[
+            ("gbr", "drawn", 6),
+            ("gih", "drawn", 31),
+            ("kpp", "drawn", 69),
+            ("kpp", "missing", 67),
+            ("kpp", "no tip shape", 7),
+            ("kpp", "svg", 1),
+            ("myb", "no tip shape", 7),
+        ])
+    );
 }
