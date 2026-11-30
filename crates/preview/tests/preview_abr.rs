@@ -176,7 +176,7 @@ fn named_presets_with_an_unreadable_or_missing_tip_stay_in_preset_order() {
             ("A", "available".to_string()),
             ("B", r#"Corrupt("no bitmap header found")"#.to_string()),
             ("Round", "available".to_string()),
-            ("C", format!(r#"MissingTip {{ uuid: "{TIP_C}" }}"#)),
+            ("C", format!(r#"MissingTip {{ id: "{TIP_C}" }}"#)),
         ]
     );
 }
@@ -189,6 +189,6 @@ fn a_sampled_preset_with_no_samp_block_is_a_missing_tip_entry() {
 
     assert_eq!(
         names_and_tips(&set),
-        [("A", format!(r#"MissingTip {{ uuid: "{TIP_A}" }}"#))]
+        [("A", format!(r#"MissingTip {{ id: "{TIP_A}" }}"#))]
     );
 }

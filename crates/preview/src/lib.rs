@@ -134,10 +134,11 @@ pub enum UnavailableReason {
     NoShapePng,
     UnsupportedTipKind(String),
     Corrupt(String),
-    /// The preset names a `sampledData` uuid that no sampled tip in the file
-    /// carries. `uuid` is that uuid.
+    /// The tip the brush links is not in the file. `id` is the link: the
+    /// `sampledData` uuid of an `.abr` preset, or the file name of a Krita
+    /// preset's tip, its md5 when it has no file name.
     MissingTip {
-        uuid: String,
+        id: String,
     },
     /// A side over [`procreate::MAX_PNG_DIMENSION`], or a decode over
     /// [`procreate::MAX_ENTRY_BYTES`], counted as [`TipImageError::TooLarge`]
@@ -431,7 +432,7 @@ fn abr_entry(
             SampledBrush::Unavailable(brush) => {
                 let reason = match &brush.cause {
                     UnavailableTip::Missing { uuid } => {
-                        UnavailableReason::MissingTip { uuid: uuid.clone() }
+                        UnavailableReason::MissingTip { id: uuid.clone() }
                     }
                     UnavailableTip::Unreadable(message) => {
                         UnavailableReason::Corrupt(message.clone())
