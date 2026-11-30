@@ -97,6 +97,75 @@ fn png_file(width: u32, height: u32, bit_depth: u8, color_type: u8, scanlines: &
     png
 }
 
+/// A Krita `.kpp`: a 1x1 gray PNG with `version` as a `tEXt` chunk and
+/// `preset` as a `tEXt` chunk, or as a `zTXt` chunk as Krita mostly writes
+/// it, before `IEND`. The zlib stream is stored, so the bytes do not depend on
+/// a compressor.
+pub fn kpp_file(version: &str, preset: &str) -> Vec<u8> {
+    kpp_png(version, b"tEXt", preset.as_bytes())
+}
+
+/// [`kpp_file`] with `preset` in a `zTXt` chunk.
+pub fn kpp_file_compressed(version: &str, preset: &str) -> Vec<u8> {
+    let mut data = vec![0];
+    data.extend(zlib_stored(preset.as_bytes()));
+    kpp_png(version, b"zTXt", &data)
+}
+
+fn kpp_png(version: &str, preset_chunk: &[u8; 4], preset: &[u8]) -> Vec<u8> {
+    let png = gray_png(1, 1, 0);
+    let iend = png.len() - 12;
+    let mut out = png[..iend].to_vec();
+    for (kind, key, value) in [
+        (b"tEXt", "version", version.as_bytes()),
+        (preset_chunk, "preset", preset),
+    ] {
+        let mut chunk = kind.to_vec();
+        chunk.extend_from_slice(key.as_bytes());
+        chunk.push(0);
+        chunk.extend_from_slice(value);
+        out.extend_from_slice(&(chunk.len() as u32 - 4).to_be_bytes());
+        out.extend_from_slice(&chunk);
+        out.extend_from_slice(&crc32(&chunk).to_be_bytes());
+    }
+    out.extend_from_slice(&png[iend..]);
+    out
+}
+
+/// A zlib stream of `bytes` in stored DEFLATE blocks.
+pub fn zlib_stored(bytes: &[u8]) -> Vec<u8> {
+    let mut out = vec![0x78, 0x01];
+    let mut blocks = bytes.chunks(0xFFFF).peekable();
+    if blocks.peek().is_none() {
+        out.extend_from_slice(&[1, 0, 0, 0xFF, 0xFF]);
+    }
+    while let Some(block) = blocks.next() {
+        let len = block.len() as u16;
+        out.push(u8::from(blocks.peek().is_none()));
+        out.extend_from_slice(&len.to_le_bytes());
+        out.extend_from_slice(&(!len).to_le_bytes());
+        out.extend_from_slice(block);
+    }
+    out.extend_from_slice(&adler32(bytes).to_be_bytes());
+    out
+}
+
+/// A version 2 GIMP brush: `width` x `height` pixels of `depth` bytes each,
+/// named `name`, with spacing 10.
+pub fn gbr_file(name: &str, width: u32, height: u32, depth: u32, pixels: &[u8]) -> Vec<u8> {
+    let header_size = 28 + name.len() as u32 + 1;
+    let mut out = Vec::new();
+    for word in [header_size, 2, width, height, depth] {
+        out.extend_from_slice(&word.to_be_bytes());
+    }
+    out.extend_from_slice(b"GIMP");
+    out.extend_from_slice(&10u32.to_be_bytes());
+    out.extend_from_slice(name.as_bytes());
+    out.push(0);
+    out.extend_from_slice(pixels);
+    out
+}
+
 /// `height` unfiltered rows of `width` 8-bit gray pixels of `fill`.
 fn gray_scanlines(width: u32, height: u32, fill: u8) -> Vec<u8> {
     let mut scanlines = Vec::new();

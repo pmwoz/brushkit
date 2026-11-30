@@ -1,6 +1,7 @@
 # brushkit
 
-Read Photoshop and Procreate brush files in Rust and draw their tip shapes.
+Read Photoshop, Procreate and Krita brush files in Rust, and draw the tip
+shapes of Photoshop and Procreate brushes.
 
 Give brushkit the bytes of an `.abr`, `.brush` or `.brushset` file and you get
 back every brush's name and a grayscale picture of its tip. That is enough to
@@ -15,7 +16,8 @@ brushkit = "0.14"
 ```
 
 `brushkit` re-exports `brushkit-abr` as `brushkit::abr` and
-`brushkit-preview` as `brushkit::preview`. If you need only one of them,
+`brushkit-preview` as `brushkit::preview`. The Krita reader is
+`brushkit::preview::krita`. If you need only one of the crates,
 depend on that crate instead. The API reference is on
 [docs.rs](https://docs.rs/brushkit).
 
@@ -68,6 +70,9 @@ and run `cargo run -p brushkit --example readme`.
 - Procreate `.brushset`. You get the set name, the brush order from
   `brushset.plist`, and the name and tip of each brush. A set without
   `brushset.plist` is read in zip order and has no name.
+- Krita `.kpp` presets, MyPaint `.myb` presets, `.bundle` resource bundles,
+  and GIMP `.gbr` and `.gih` tips. The preview functions do not draw them.
+  See [Reading Krita files](#reading-krita-files).
 
 ## Previews
 
@@ -116,6 +121,29 @@ decodes one tip when you need it. The pack borrows the input bytes, so keep
 them alive while you use it. A pack's pattern block can be hundreds of
 megabytes, so skip patterns when you only need tips.
 
+## Reading Krita files
+
+`brushkit::preview::krita` reads every paintop, not only the pixel brush. It
+types only what a tip renderer needs. A preset's `brush_definition` becomes a
+`BrushDefinition`: an auto tip with its mask, or a file tip with the md5 and
+file name it links. Krita's default fills in any attribute the file leaves
+out. Every other preset param stays a string by name, or bytes for a
+`bytearray` param, so curves, sensors and textures are yours to interpret.
+
+| Function | Reads |
+|---|---|
+| `parse_kpp` | A `.kpp`: name, paintop, params, tip, embedded resources and thumbnail |
+| `parse_myb` | A MyPaint `.myb`: its settings and input curves |
+| `parse_gbr`, `parse_gih` | A GIMP tip, or an image hose of tips |
+| `Bundle::open` | A `.bundle`: its manifest and `meta.xml`, without reading the presets |
+
+A preset's thumbnail is its own field and never its tip: a `.kpp` is a PNG
+whose image is the thumbnail, and a `.myb` in a bundle has a `_prev.png`.
+`Bundle::read_preset` reads one preset at a time. `Bundle::resolve_tip` finds
+a preset's file tip as Krita does, by md5 and then by file name, in the
+preset's embedded resources and then in the bundle. A tip that neither
+carries, such as one only Krita ships, comes back as `TipSource::Missing`.
+
 ## Features
 
 - `text` (on by default) enables contact sheets. It pulls in `ab_glyph` and
@@ -134,7 +162,7 @@ file gives an error or an unavailable entry, not a panic. One preview call
 returns at most `MAX_PREVIEW_BYTES` (256 MiB) of bitmaps, and the tips after
 that point come back as `OverBudget`.
 
-Four fuzz targets under `fuzz/` cover both readers. CI replays their seed
+Eight fuzz targets under `fuzz/` cover the readers. CI replays their seed
 files and fuzzes each target for 30 seconds on every pull request and every
 push to `main`.
 

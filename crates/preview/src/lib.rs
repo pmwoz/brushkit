@@ -1,4 +1,5 @@
-//! Tip bitmaps for every brush file this workspace reads.
+//! Tip bitmaps for Photoshop and Procreate brush files, and a reader for
+//! Krita brush files.
 //!
 //! `preview_abr`, `preview_brush` and `preview_brushset` each take the whole
 //! file as bytes and return one [`PreviewEntry`] per brush in file order,
@@ -15,9 +16,13 @@
 //! data together. Entries past that point are
 //! [`UnavailableReason::OverBudget`] and their tips are not decoded.
 //!
+//! [`krita`] reads Krita presets, bundles and GIMP tips. The preview functions
+//! do not take Krita files.
+//!
 //! Every function here is pure over `&[u8]`: no filesystem, no threads, so the
 //! crate builds for `wasm32-unknown-unknown`.
 
+pub mod krita;
 pub mod procreate;
 
 mod bitmap;

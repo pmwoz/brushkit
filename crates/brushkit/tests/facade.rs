@@ -16,6 +16,15 @@ fn abr_and_preview_are_reachable_through_the_facade() {
     assert!(set.entries.is_empty());
 }
 
+#[test]
+fn the_krita_reader_is_reachable_through_the_facade() {
+    let err = brushkit::preview::krita::parse_gbr(b"").expect_err("empty input");
+    assert!(matches!(
+        err,
+        brushkit::preview::krita::KritaError::Malformed(_)
+    ));
+}
+
 #[cfg(feature = "text")]
 #[test]
 fn text_feature_forwards_to_preview() {

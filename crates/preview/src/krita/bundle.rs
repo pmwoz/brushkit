@@ -1,0 +1,404 @@
+//! Krita resource bundles, `.bundle`: a zip with a manifest of its resources.
+
+use super::kpp::{self, KppPreset, Resource};
+use super::mypaint::{self, MyPaintPreset};
+use super::xml::{self, attributes, Text};
+use super::{malformed, KritaError};
+use crate::procreate::{Zip, ZipReadError, MAX_ENTRY_BYTES};
+use quick_xml::events::Event;
+use quick_xml::name::{Namespace, ResolveResult};
+use quick_xml::reader::NsReader;
+use quick_xml::Reader;
+use std::collections::{BTreeMap, HashMap};
+
+/// The most bytes of a bundle's `META-INF/manifest.xml`. The largest of 9 real
+/// manifests is 71,798 bytes, for 465 entries.
+pub const MAX_MANIFEST_BYTES: usize = 8 * 1024 * 1024;
+/// The most bytes of a bundle's `meta.xml`. The largest of 9 real ones is
+/// 1,043 bytes.
+pub const MAX_META_BYTES: usize = 1024 * 1024;
+
+const MANIFEST: &str = "META-INF/manifest.xml";
+const META: &str = "meta.xml";
+const MANIFEST_NS: &[u8] = b"urn:oasis:names:tc:opendocument:xmlns:manifest:1.0";
+const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
+
+/// A preset read from a bundle. A reader returns one at a time, so the size
+/// of the `Kpp` variant costs nothing worth a box.
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug, Clone, PartialEq)]
+pub enum Preset {
+    Kpp(KppPreset),
+    MyPaint(MyPaintPreset),
+}
+
+/// A Krita bundle, opened without reading its members. Presets and resources
+/// are read one at a time, when asked for.
+///
+/// The bundle borrows the file's bytes, so keep them alive while you use it.
+#[derive(Debug)]
+pub struct Bundle<'a> {
+    zip: Zip<'a>,
+    resources: Vec<BundleResource>,
+    meta: BundleMeta,
+}
+
+/// A resource the manifest lists and the zip holds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BundleResource {
+    /// The manifest's `media-type`, such as `paintoppresets`, `brushes` or
+    /// `patterns`.
+    pub resource_type: String,
+    /// The member's path in the zip, such as `brushes/tip.png`.
+    pub path: String,
+    /// The manifest's `md5sum`, hex. Neither Krita nor this reader checks it
+    /// against the member.
+    pub md5: String,
+    pub tags: Vec<String>,
+}
+
+/// The bundle's `meta.xml`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BundleMeta {
+    /// The text of each element under the root by its tag name, such as
+    /// `dc:title` or `meta:generator`. When a name repeats, the first wins, as
+    /// in Krita.
+    pub elements: BTreeMap<String, String>,
+    /// The `meta:name` and `meta:value` of each `meta:meta-userdefined`, in
+    /// file order. Krita reads a name of `tag` as a bundle tag.
+    pub user_defined: Vec<(String, String)>,
+}
+
+/// Where a preset's file tip is, as [`Bundle::resolve_tip`] finds it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TipSource<'p> {
+    /// A resource the preset embeds.
+    Embedded(&'p Resource),
+    /// A resource of the bundle, read.
+    Bundled { path: String, bytes: Vec<u8> },
+    /// Neither the preset nor the bundle carries the tip. A preset links such
+    /// a tip when Krita itself ships it, and Krita paints the preset with its
+    /// default round tip when it cannot find it either.
+    Missing,
+}
+
+impl<'a> Bundle<'a> {
+    /// Opens a bundle: the zip, `META-INF/manifest.xml` and `meta.xml`, which
+    /// Krita requires. The zip opens with the guards of [`Zip::open`].
+    ///
+    /// The resource list follows Krita's: a manifest entry without a
+    /// `full-path`, `media-type` or `md5sum` is skipped, an entry whose member
+    /// the zip lacks is dropped, and of two entries with one type and path
+    /// the last wins.
+    pub fn open(bytes: &'a [u8]) -> Result<Self, KritaError> {
+        let mut zip = Zip::open(bytes).map_err(KritaError::Malformed)?;
+        let manifest = read_required(&mut zip, MANIFEST, MAX_MANIFEST_BYTES)?;
+        let mut resources = parse_manifest(&manifest)?;
+        resources.retain(|resource| zip.contains(&resource.path));
+        let meta = parse_meta(&read_required(&mut zip, META, MAX_META_BYTES)?)?;
+        Ok(Bundle {
+            zip,
+            resources,
+            meta,
+        })
+    }
+
+    /// Every resource of the bundle, in manifest order.
+    pub fn resources(&self) -> &[BundleResource] {
+        &self.resources
+    }
+
+    /// The resources of type `paintoppresets`, the presets Krita lists. A
+    /// MyPaint thumbnail has no manifest entry, so it is not one of them.
+    pub fn presets(&self) -> impl Iterator<Item = &BundleResource> {
+        self.resources
+            .iter()
+            .filter(|resource| resource.resource_type == "paintoppresets")
+    }
+
+    pub fn meta(&self) -> &BundleMeta {
+        &self.meta
+    }
+
+    /// Reads the preset at `path`, a zip member. A `.kpp` reads as
+    /// [`Preset::Kpp`]. A `.myb` reads as [`Preset::MyPaint`] with the
+    /// `<name>_prev.png` next to it as its thumbnail, unless it is a PNG,
+    /// which Krita reads as a `.kpp`. Any other extension is
+    /// [`KritaError::Unsupported`].
+    pub fn read_preset(&mut self, path: &str) -> Result<Preset, KritaError> {
+        let extension = path
+            .rsplit_once('.')
+            .map(|(_, ext)| ext.to_ascii_lowercase());
+        if !matches!(extension.as_deref(), Some("kpp" | "myb")) {
+            return Err(KritaError::Unsupported(format!("preset {path}")));
+        }
+        let bytes = read_required(&mut self.zip, path, kpp::MAX_PRESET_FILE_BYTES)?;
+        if extension.as_deref() == Some("kpp") || bytes.starts_with(PNG_SIGNATURE) {
+            return kpp::parse_owned(bytes).map(Preset::Kpp);
+        }
+        let mut preset = mypaint::parse_myb(path, &bytes)?;
+        let thumbnail = match path.rsplit_once('/') {
+            Some((dir, _)) => format!("{dir}/{}_prev.png", preset.name),
+            None => format!("{}_prev.png", preset.name),
+        };
+        if self.zip.contains(&thumbnail) {
+            preset.thumbnail = Some(read(&mut self.zip, &thumbnail, kpp::MAX_PRESET_FILE_BYTES)?);
+        }
+        Ok(Preset::MyPaint(preset))
+    }
+
+    /// The bytes of the member at `path`, of at most [`MAX_ENTRY_BYTES`], or
+    /// `None` when the zip has no such member. `preview.png` is the bundle's
+    /// thumbnail.
+    pub fn read_member(&mut self, path: &str) -> Result<Option<Vec<u8>>, KritaError> {
+        if !self.zip.contains(path) {
+            return Ok(None);
+        }
+        read(&mut self.zip, path, MAX_ENTRY_BYTES).map(Some)
+    }
+
+    /// Finds the file tip of `preset` as Krita finds it: by md5 first, then by
+    /// file name, among the `brushes` resources the preset embeds and then
+    /// those of this bundle. `None` when the preset's tip is not a file. A
+    /// bundle written by another Krita installation can link tips that only
+    /// Krita ships, and those are [`TipSource::Missing`].
+    ///
+    /// The bundle's md5 is the one its manifest declares. Krita hashes each
+    /// resource when it installs the bundle, so a tip whose manifest md5 is
+    /// wrong is still found here by its file name, as long as that matches.
+    pub fn resolve_tip<'p>(
+        &mut self,
+        preset: &'p KppPreset,
+    ) -> Result<Option<TipSource<'p>>, KritaError> {
+        let Some((md5, file_name)) = preset.tip_link() else {
+            return Ok(None);
+        };
+        if let Some(md5) = md5 {
+            if let Some(resource) = preset.embedded_brush(|r| r.has_md5(md5)) {
+                return Ok(Some(TipSource::Embedded(resource)));
+            }
+            if let Some(path) = self.brush_path(|r| r.md5.eq_ignore_ascii_case(md5)) {
+                return self.bundled(path);
+            }
+        }
+        if !file_name.is_empty() {
+            if let Some(resource) = preset.embedded_brush(|r| r.file_name == file_name) {
+                return Ok(Some(TipSource::Embedded(resource)));
+            }
+            let named = |r: &BundleResource| r.path.rsplit('/').next() == Some(file_name);
+            if let Some(path) = self.brush_path(named) {
+                return self.bundled(path);
+            }
+        }
+        Ok(Some(TipSource::Missing))
+    }
+
+    fn brush_path(&self, matches: impl Fn(&BundleResource) -> bool) -> Option<String> {
+        self.resources
+            .iter()
+            .find(|r| r.resource_type == "brushes" && matches(r))
+            .map(|r| r.path.clone())
+    }
+
+    fn bundled<'p>(&mut self, path: String) -> Result<Option<TipSource<'p>>, KritaError> {
+        let bytes = read(&mut self.zip, &path, MAX_ENTRY_BYTES)?;
+        Ok(Some(TipSource::Bundled { path, bytes }))
+    }
+}
+
+fn read(zip: &mut Zip, path: &str, limit: usize) -> Result<Vec<u8>, KritaError> {
+    zip.read_entry_within(path, limit).map_err(|e| match e {
+        ZipReadError::OverLimit {
+            name,
+            declared,
+            limit,
+        } => KritaError::TooLarge {
+            what: name,
+            size: declared,
+            limit: limit as u64,
+        },
+        ZipReadError::Failed(msg) => KritaError::Malformed(msg),
+    })
+}
+
+fn read_required(zip: &mut Zip, path: &str, limit: usize) -> Result<Vec<u8>, KritaError> {
+    if !zip.contains(path) {
+        return Err(KritaError::MissingMember(path.to_string()));
+    }
+    read(zip, path, limit)
+}
+
+/// The text of an XML member, without a byte order mark.
+fn utf8<'b>(bytes: &'b [u8], what: &str) -> Result<&'b str, KritaError> {
+    let text = std::str::from_utf8(bytes).map_err(|e| xml::error(what, e))?;
+    Ok(text.strip_prefix('\u{feff}').unwrap_or(text))
+}
+
+/// Reads the manifest as Krita does, with namespaces: the root must be
+/// `manifest` in the OpenDocument manifest namespace, and each `file-entry`
+/// child in that namespace is an entry, its attributes in that namespace too.
+fn parse_manifest(bytes: &[u8]) -> Result<Vec<BundleResource>, KritaError> {
+    let mut reader = NsReader::from_str(utf8(bytes, MANIFEST)?);
+    let mut entries: Vec<BundleResource> = Vec::new();
+    let mut index = HashMap::new();
+    let mut depth = 0usize;
+    let mut root = false;
+    // The entry being read, whether its first `tags` was seen, whether that
+    // `tags` is open, and the text of the `tag` being read.
+    let mut entry: Option<BundleResource> = None;
+    let (mut tags_seen, mut in_tags) = (false, false);
+    let mut tag: Option<Text> = None;
+    loop {
+        let (namespace, event) = reader
+            .read_resolved_event()
+            .map_err(|e| xml::error(MANIFEST, e))?;
+        let in_manifest =
+            matches!(namespace, ResolveResult::Bound(Namespace(ns)) if ns == MANIFEST_NS);
+        if let Some(text) = &mut tag {
+            text.push(&event, MANIFEST)?;
+        }
+        match &event {
+            Event::Start(e) | Event::Empty(e) => {
+                let local = e.local_name();
+                match depth {
+                    0 if root => return Err(malformed(format!("{MANIFEST} has two roots"))),
+                    0 if local.as_ref() == b"manifest" && in_manifest => root = true,
+                    0 => return Err(malformed(format!("{MANIFEST} root is not a manifest"))),
+                    1 if local.as_ref() == b"file-entry" && in_manifest => {
+                        entry = file_entry(&reader, e)?;
+                        tags_seen = false;
+                    }
+                    2 if entry.is_some() && local.as_ref() == b"tags" && !tags_seen => {
+                        tags_seen = true;
+                        in_tags = matches!(event, Event::Start(_));
+                    }
+                    3 if in_tags && local.as_ref() == b"tag" && tag.is_none() => {
+                        tag = Some(Text::default());
+                    }
+                    _ => {}
+                }
+                if matches!(event, Event::Start(_)) {
+                    depth += 1;
+                }
+            }
+            Event::End(_) => depth -= 1,
+            Event::GeneralRef(r) => {
+                xml::reference(r, MANIFEST)?;
+            }
+            Event::Eof => break,
+            _ => {}
+        }
+        // An element closes when the depth returns to where it opened.
+        if depth == 3 && !matches!(event, Event::Start(_)) {
+            if let (Some(text), Some(entry)) = (tag.take(), &mut entry) {
+                entry.tags.push(text.finish());
+            }
+        }
+        if depth == 2 && !matches!(event, Event::Start(_)) {
+            in_tags = false;
+        }
+        if depth == 1 && !matches!(event, Event::Start(_)) {
+            if let Some(entry) = entry.take() {
+                let key = (entry.resource_type.clone(), entry.path.clone());
+                match index.get(&key) {
+                    Some(&i) => entries[i] = entry,
+                    None => {
+                        index.insert(key, entries.len());
+                        entries.push(entry);
+                    }
+                }
+            }
+        }
+    }
+    if depth > 0 || !root {
+        return Err(malformed(format!("{MANIFEST} is not a complete document")));
+    }
+    Ok(entries)
+}
+
+/// The entry a `file-entry` element declares, `None` for the bundle's root
+/// entry and for one that lacks a path, type or md5.
+fn file_entry(
+    reader: &NsReader<&[u8]>,
+    element: &quick_xml::events::BytesStart,
+) -> Result<Option<BundleResource>, KritaError> {
+    let (mut path, mut resource_type, mut md5) = (None, None, None);
+    for attribute in element.attributes() {
+        let attribute = attribute.map_err(|e| xml::error(MANIFEST, e))?;
+        let (namespace, local) = reader.resolve_attribute(attribute.key);
+        if !matches!(namespace, ResolveResult::Bound(Namespace(ns)) if ns == MANIFEST_NS) {
+            continue;
+        }
+        let slot = match local.as_ref() {
+            b"full-path" => &mut path,
+            b"media-type" => &mut resource_type,
+            b"md5sum" => &mut md5,
+            _ => continue,
+        };
+        let value = attribute
+            .unescape_value()
+            .map_err(|e| xml::error(MANIFEST, e))?;
+        *slot = Some(value.into_owned());
+    }
+    let (Some(path), Some(resource_type), Some(md5)) = (path, resource_type, md5) else {
+        return Ok(None);
+    };
+    Ok(Some(BundleResource {
+        resource_type,
+        path,
+        md5,
+        tags: Vec::new(),
+    }))
+}
+
+/// Reads `meta.xml` as Krita does, by qualified tag names: Krita bundles
+/// before 5 declare no namespaces.
+fn parse_meta(bytes: &[u8]) -> Result<BundleMeta, KritaError> {
+    let mut reader = Reader::from_str(utf8(bytes, META)?);
+    let mut meta = BundleMeta::default();
+    let mut depth = 0usize;
+    let mut root = false;
+    let mut open: Option<(String, Text)> = None;
+    loop {
+        let event = reader.read_event().map_err(|e| xml::error(META, e))?;
+        if let Some((_, text)) = &mut open {
+            text.push(&event, META)?;
+        }
+        match &event {
+            Event::Start(e) | Event::Empty(e) => {
+                match depth {
+                    0 if root => return Err(malformed(format!("{META} has two roots"))),
+                    0 if e.name().as_ref() == b"meta:meta" => root = true,
+                    0 => return Err(malformed(format!("{META} root is not meta:meta"))),
+                    1 if e.name().as_ref() == b"meta:meta-userdefined" => {
+                        let mut attrs = attributes(e, META)?;
+                        meta.user_defined.push((
+                            attrs.remove("meta:name").unwrap_or_default(),
+                            attrs.remove("meta:value").unwrap_or_default(),
+                        ));
+                    }
+                    1 => open = Some((xml::name(e.name().as_ref()), Text::default())),
+                    _ => {}
+                }
+                if matches!(event, Event::Start(_)) {
+                    depth += 1;
+                }
+            }
+            Event::End(_) => depth -= 1,
+            Event::GeneralRef(r) => {
+                xml::reference(r, META)?;
+            }
+            Event::Eof => break,
+            _ => {}
+        }
+        if depth == 1 && !matches!(event, Event::Start(_)) {
+            if let Some((name, text)) = open.take() {
+                meta.elements.entry(name).or_insert_with(|| text.finish());
+            }
+        }
+    }
+    if depth > 0 || !root {
+        return Err(malformed(format!("{META} is not a complete document")));
+    }
+    Ok(meta)
+}

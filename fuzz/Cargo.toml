@@ -43,3 +43,31 @@ path = "fuzz_targets/preview_brushset.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "krita_kpp"
+path = "fuzz_targets/krita_kpp.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "krita_bundle"
+path = "fuzz_targets/krita_bundle.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "krita_gimp"
+path = "fuzz_targets/krita_gimp.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "krita_myb"
+path = "fuzz_targets/krita_myb.rs"
+test = false
+doc = false
+bench = false

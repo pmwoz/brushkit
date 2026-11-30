@@ -1,6 +1,6 @@
 [package]
 name = "brushkit"
-description = "Readers and tip renderers for Photoshop .abr and Procreate .brush and .brushset files, as one dependency over brushkit-abr and brushkit-preview"
+description = "Readers and tip renderers for Photoshop .abr and Procreate .brush and .brushset files, and a reader for Krita brush files, as one dependency over brushkit-abr and brushkit-preview"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
