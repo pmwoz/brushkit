@@ -1,22 +1,46 @@
-//! What the Krita fuzz targets run. `cargo test` replays their corpora
-//! through these functions too, so the checks hold without nightly Rust.
+//! What the Krita fuzz targets run: the reader's checks, and `preview` with
+//! the tip shape checks of the other preview targets. `cargo test` replays
+//! their corpora through these functions too, so the checks hold without
+//! nightly Rust.
 
 // Each target uses one of these.
 #![allow(dead_code)]
+
+#[path = "tip_shapes.rs"]
+mod tip_shapes;
 
 use brushkit_preview::krita::{
     parse_gbr, parse_gih, parse_kpp, parse_myb, Bundle, GimpBrush, GimpPixels, KppPreset,
     KppVersion, Preset, Tip, TipSource, MAX_GIH_CELLS, MAX_GIMP_DIMENSION, MAX_MYPAINT_INPUTS,
     MAX_MYPAINT_POINTS, MAX_MYPAINT_SETTINGS, MAX_PRESET_PARAMS, MAX_PRESET_RESOURCES,
 };
+use brushkit_preview::{preview, Format, PreviewOptions, Take};
+
+const OPTIONS: PreviewOptions = PreviewOptions { max_cell: 8 };
+
+/// Previews `data` as `format`, all entries and the first four available,
+/// and checks every available tip's shape. A file of one preset or tip
+/// gives at most one entry.
+fn check_preview(data: &[u8], format: Format) {
+    for take in [Take::All, Take::FirstAvailable(4)] {
+        let result = preview(data, format, OPTIONS, take, &mut || true);
+        if let Ok(set) = &result {
+            assert!(format == Format::Bundle || set.entries.len() <= 1);
+            assert_eq!(set.not_reached, 0);
+        }
+        tip_shapes::assert_tip_shapes(result, OPTIONS);
+    }
+}
 
 pub fn kpp(data: &[u8]) {
+    check_preview(data, Format::Kpp);
     let Ok(preset) = parse_kpp(data) else { return };
     check_kpp(&preset);
     assert_eq!(preset.thumbnail, data, "the thumbnail is the file");
 }
 
 pub fn myb(data: &[u8]) {
+    check_preview(data, Format::Myb);
     let Ok(preset) = parse_myb("fuzz.myb", data) else {
         return;
     };
@@ -32,6 +56,8 @@ pub fn myb(data: &[u8]) {
 }
 
 pub fn gimp(data: &[u8]) {
+    check_preview(data, Format::Gbr);
+    check_preview(data, Format::Gih);
     if let Ok(brush) = parse_gbr(data) {
         check_gimp(&brush);
     }
@@ -44,6 +70,7 @@ pub fn gimp(data: &[u8]) {
 }
 
 pub fn bundle(data: &[u8]) {
+    check_preview(data, Format::Bundle);
     let Ok(mut bundle) = Bundle::open(data) else {
         return;
     };

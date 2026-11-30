@@ -12,6 +12,32 @@
 //! A preset's thumbnail is its own field, never its tip: the image of a
 //! `.kpp`, or the `_prev.png` next to a `.myb` in a bundle.
 //!
+//! [`crate::preview`] previews these files. A `.bundle` gives one entry per
+//! preset its manifest lists, in that order, and never its loose tips. A
+//! `.kpp`, `.myb`, `.gbr` or `.gih` gives one entry. An entry is named as
+//! Krita shows it: a `.kpp` preset by its `name` with underscores as spaces,
+//! a MyPaint preset by its file name up to the first dot, a GIMP tip by its
+//! header. A bundle's set name is the `dc:title` of its `meta.xml`.
+//!
+//! - An auto tip is drawn from its mask: circle or rectangle, with the
+//!   default, soft or Gaussian falloff, its ratio, spikes and angle. A
+//!   `roundmarker` preset, which has no `brush_definition`, draws a hard
+//!   circle of its `diameter`.
+//! - A file tip is found as [`Bundle::resolve_tip`] finds it, or among the
+//!   resources a `.kpp` read on its own embeds. A PNG tip and a colour GIMP
+//!   tip paint as Krita paints them as a mask, `(255 - gray) * alpha / 255`,
+//!   so dark paints and white or transparent does not. A gray GIMP tip stores
+//!   that coverage already. A `.gih` tip is drawn from its first cell. A tip
+//!   the file does not carry is [`crate::UnavailableReason::MissingTip`].
+//! - An SVG, Photoshop or text tip, or a tip type Krita does not know, is
+//!   [`crate::UnavailableReason::UnsupportedTipKind`] with the type name.
+//! - A preset of another paintop without a `brush_definition`, and every
+//!   MyPaint preset, is [`crate::UnavailableReason::NoTipShape`] with its
+//!   thumbnail.
+//! - A preset in a bundle that does not read is a
+//!   [`crate::UnavailableReason::Corrupt`] entry. A `.kpp`, `.myb`, `.gbr` or
+//!   `.gih` that does not read fails the whole preview.
+//!
 //! The rules follow Krita 6.0.1's loaders, which also read Krita 5 files.
 //! Every entry here parses untrusted bytes, so each size, count and dimension
 //! is checked against a limit before anything is allocated from it.
@@ -20,9 +46,13 @@ mod brush;
 mod bundle;
 mod gimp;
 mod kpp;
+mod mask;
 mod mypaint;
 mod png_text;
+mod preview;
 mod xml;
+
+pub(crate) use preview::{preview_bundle, preview_gbr, preview_gih, preview_kpp, preview_myb};
 
 pub use brush::{BrushDefinition, FileFormat, MaskFalloff, MaskGenerator, MaskShape, Tip};
 pub use bundle::{

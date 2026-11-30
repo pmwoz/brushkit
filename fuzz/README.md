@@ -27,13 +27,14 @@ Each target reads seeds from `fuzz/corpus/<target>`. The ABR seeds are synthetic
 fixtures. The Procreate seeds cover valid ZIP archives, binary plists, PNG
 shapes, missing and corrupt shapes, oversized PNG dimensions, plist depth, and
 shared-object plist expansion.
-The Krita seeds cover `.kpp` presets with a file tip, an auto tip and no
-tip, an unsupported version, a bundle with a linked tip and a MyPaint preset,
-a bundle without a manifest, GIMP tips of both depths and versions, a hose
-that holds fewer cells than it declares, and JSON nested past serde's depth
-limit. The Krita targets
-check what a read returns, such as pixel counts and caps, through
-`fuzz_targets/krita_checks.rs`.
+The Krita seeds cover `.kpp` presets with a file tip, an auto tip, a
+Gaussian rectangle with spikes and an angle, a round marker and no tip, an
+unsupported version, a bundle with a linked tip and a MyPaint preset, a bundle
+without a manifest, GIMP tips of both depths and versions, a hose that holds
+fewer cells than it declares, and JSON nested past serde's depth limit. The
+Krita targets check what a read returns, such as pixel counts and caps, and
+run `preview` with the matching `Format` and the tip shape checks of the
+preview targets, through `fuzz_targets/krita_checks.rs`.
 The `filtered_shape` seed embeds `crates/preview/tests/fixtures/filtered_shape.png`,
 whose IDAT is compressed and whose rows are filtered. The PNG is committed rather
 than generated, so a compressor change does not move its bytes.

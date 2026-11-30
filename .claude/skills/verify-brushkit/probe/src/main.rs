@@ -1,12 +1,13 @@
 //! Drives the public `brushkit` API on one file and writes what it returned.
 //!
 //!   brushkit-probe parse   <file> --out DIR [--mode eager|deferred|deferred-no-patterns|all-deferred]
-//!   brushkit-probe preview <file> --out DIR [--kind abr|brush|brushset] [--max-cell N] [--first N] [--stop-after N]
+//!   brushkit-probe preview <file> --out DIR [--kind abr|brush|brushset|kpp|myb|bundle|gbr|gih] [--max-cell N] [--first N] [--stop-after N]
 //!   brushkit-probe dump    <file> --out DIR
 //!   brushkit-probe zip     <file> --out DIR [--read NAME] [--limit N]
 //!
 //! Every command writes `summary.json` into DIR and prints it to stdout.
-//! `preview` also writes `tips/NNN.png` per available tip and `sheet.png`.
+//! `preview` also writes `tips/NNN.png` per available tip,
+//! `thumbnails/NNN.png` per Krita preset thumbnail, and `sheet.png`.
 //! Exit code: 0 when the library returned Ok, 1 when it returned Err (the
 //! error is in `summary.json`), 2 on a usage or I/O error.
 
@@ -230,30 +231,37 @@ fn preview(bytes: &[u8], args: &Args) -> Result<(bool, Value), String> {
         .transpose()?;
     let opts = PreviewOptions { max_cell };
 
+    let format = match kind.as_str() {
+        "abr" => Format::Abr,
+        "brush" => Format::Brush,
+        "brushset" => Format::Brushset,
+        "kpp" => Format::Kpp,
+        "myb" => Format::Myb,
+        "bundle" => Format::Bundle,
+        "gbr" => Format::Gbr,
+        "gih" => Format::Gih,
+        other => return Err(format!("unknown kind {other}")),
+    };
+    let take = first.map_or(Take::All, Take::FirstAvailable);
+
     // `--stop-after K` calls `preview` directly with a `keep_going` that
     // returns true K times, the way a host with a time limit stops a call.
+    // The Krita formats have no wrapper, so they always go through `preview`.
     let mut calls = 0;
-    let result = match (kind.as_str(), first, stop_after) {
-        (kind, first, Some(k)) => {
-            let format = match kind {
-                "abr" => Format::Abr,
-                "brush" => Format::Brush,
-                "brushset" => Format::Brushset,
-                other => return Err(format!("unknown kind {other}")),
-            };
-            let take = first.map_or(Take::All, Take::FirstAvailable);
-            preview::preview(bytes, format, opts, take, &mut || {
-                calls += 1;
-                calls <= k
-            })
+    let result = match (format, first, stop_after) {
+        (format, _, Some(k)) => preview::preview(bytes, format, opts, take, &mut || {
+            calls += 1;
+            calls <= k
+        }),
+        (Format::Abr, None, None) => preview::preview_abr(bytes, opts),
+        (Format::Abr, Some(n), None) => preview::preview_abr_first_available(bytes, opts, n),
+        (Format::Brush, None, None) => preview::preview_brush(bytes, opts),
+        (Format::Brush, Some(n), None) => preview::preview_brush_first_available(bytes, opts, n),
+        (Format::Brushset, None, None) => preview::preview_brushset(bytes, opts),
+        (Format::Brushset, Some(n), None) => {
+            preview::preview_brushset_first_available(bytes, opts, n)
         }
-        ("abr", None, None) => preview::preview_abr(bytes, opts),
-        ("abr", Some(n), None) => preview::preview_abr_first_available(bytes, opts, n),
-        ("brush", None, None) => preview::preview_brush(bytes, opts),
-        ("brush", Some(n), None) => preview::preview_brush_first_available(bytes, opts, n),
-        ("brushset", None, None) => preview::preview_brushset(bytes, opts),
-        ("brushset", Some(n), None) => preview::preview_brushset_first_available(bytes, opts, n),
-        (other, _, None) => return Err(format!("unknown kind {other}")),
+        (format, _, None) => preview::preview(bytes, format, opts, take, &mut || true),
     };
     let head = json!({
         "kind": kind,
@@ -274,12 +282,13 @@ fn parse_num<T: std::str::FromStr>(s: &str, flag: &str) -> Result<T, String> {
 }
 
 fn set_json(set: &PreviewSet, head: Value, out: &Path) -> Result<Value, String> {
-    let tips = out.join("tips");
-    std::fs::create_dir_all(&tips).map_err(|e| format!("create tips dir: {e}"))?;
+    for dir in ["tips", "thumbnails"] {
+        std::fs::create_dir_all(out.join(dir)).map_err(|e| format!("create {dir} dir: {e}"))?;
+    }
 
     let mut entries = Vec::new();
     let mut sheet = Vec::new();
-    let (mut available, mut unavailable) = (0, 0);
+    let (mut available, mut unavailable, mut thumbnails) = (0, 0, 0);
     for entry in &set.entries {
         let source = entry
             .source_dimensions
@@ -301,11 +310,21 @@ fn set_json(set: &PreviewSet, head: Value, out: &Path) -> Result<Value, String> 
                 json!({ "unavailable": format!("{reason:?}") })
             }
         };
+        let thumbnail = match &entry.thumbnail {
+            Some(png) => {
+                thumbnails += 1;
+                let file = format!("thumbnails/{:03}.png", entry.index);
+                write(&out.join(&file), png)?;
+                json!({ "bytes": png.len(), "png": file })
+            }
+            None => Value::Null,
+        };
         entries.push(json!({
             "index": entry.index,
             "name": entry.name,
             "tip": tip,
             "source_dimensions": source,
+            "thumbnail": thumbnail,
         }));
     }
 
@@ -321,7 +340,12 @@ fn set_json(set: &PreviewSet, head: Value, out: &Path) -> Result<Value, String> 
     Ok(json!({
         "call": head,
         "set_name": set.set_name,
-        "counts": { "entries": set.entries.len(), "available": available, "unavailable": unavailable },
+        "counts": {
+            "entries": set.entries.len(),
+            "available": available,
+            "unavailable": unavailable,
+            "thumbnails": thumbnails,
+        },
         "not_reached": set.not_reached,
         "entries": entries,
         "sheet": "sheet.png",

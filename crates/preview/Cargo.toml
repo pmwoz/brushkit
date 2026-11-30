@@ -1,6 +1,6 @@
 [package]
 name = "brushkit-preview"
-description = "Tip bitmaps for .abr, .brush and .brushset files: sampled tips, synthesized computed tips, Procreate Shape.png and contact sheets. Also reads Krita .kpp, .myb, .bundle, .gbr and .gih files"
+description = "Tip bitmaps for .abr, .brush, .brushset and Krita .kpp, .myb, .bundle, .gbr and .gih files: sampled tips, synthesized computed and auto tips, Procreate Shape.png, Krita and GIMP tips, and contact sheets. Also reads Krita files"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

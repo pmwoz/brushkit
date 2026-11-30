@@ -1,5 +1,5 @@
-//! Tip bitmaps for Photoshop and Procreate brush files, and a reader for
-//! Krita brush files.
+//! Tip bitmaps for Photoshop, Procreate and Krita brush files, and a reader
+//! for Krita brush files.
 //!
 //! `preview_abr`, `preview_brush` and `preview_brushset` each take the whole
 //! file as bytes and return one [`PreviewEntry`] per brush in file order,
@@ -8,16 +8,16 @@
 //! has a `_first_available` twin that returns only the first `n` available
 //! entries and builds no entry after them.
 //!
-//! [`preview`] is the function all six call. It also takes a `keep_going`
-//! callback that can stop the call between entries, for a host that shows
-//! previews under a time limit.
+//! [`preview`] is the function all six call, and the one that previews Krita
+//! files: pass a [`Format`] of `Kpp`, `Myb`, `Bundle`, `Gbr` or `Gih`. It also
+//! takes a `keep_going` callback that can stop the call between entries, for
+//! a host that shows previews under a time limit.
 //!
-//! The available tips of one call hold at most [`MAX_PREVIEW_BYTES`] of bitmap
-//! data together. Entries past that point are
+//! The available tips and the thumbnails of one call hold at most
+//! [`MAX_PREVIEW_BYTES`] together. Entries past that point are
 //! [`UnavailableReason::OverBudget`] and their tips are not decoded.
 //!
-//! [`krita`] reads Krita presets, bundles and GIMP tips. The preview functions
-//! do not take Krita files.
+//! [`krita`] reads Krita presets, bundles and GIMP tips.
 //!
 //! Every function here is pure over `&[u8]`: no filesystem, no threads, so the
 //! crate builds for `wasm32-unknown-unknown`.
@@ -48,9 +48,9 @@ pub struct PreviewOptions {
     pub max_cell: u32,
 }
 
-/// The most bytes of bitmap data ([`GrayscaleBitmap::data`]) the `Available`
-/// tips of one [`preview`] call, or one call of a function built on it, hold
-/// together.
+/// The most bytes the `Available` tips ([`GrayscaleBitmap::data`]) and the
+/// thumbnails ([`PreviewEntry::thumbnail`]) of one [`preview`] call, or one
+/// call of a function built on it, hold together.
 pub const MAX_PREVIEW_BYTES: usize = 256 * 1024 * 1024;
 
 // A `Shape.png` at the largest size the reader accepts must fit on its own, or
@@ -98,6 +98,12 @@ pub struct PreviewEntry {
     pub tip: TipPreview,
     /// None when the brush has no source raster or its dimensions cannot be read.
     pub source_dimensions: Option<SourceDimensions>,
+    /// The PNG bytes of a Krita preset's thumbnail: the `.kpp` file itself, or
+    /// the `_prev.png` a bundle carries next to a `.myb`. It shows a stroke,
+    /// not the tip, and is never used as the tip. `None` for every other
+    /// format, for a GIMP tip, for a `.myb` read on its own, and for a
+    /// thumbnail that does not fit in [`MAX_PREVIEW_BYTES`].
+    pub thumbnail: Option<Vec<u8>>,
 }
 
 #[derive(Debug, Clone)]
@@ -126,6 +132,7 @@ pub enum TipPreview {
 ///         UnavailableReason::MissingTip { .. } => "tip missing from the file",
 ///         UnavailableReason::TooLarge { .. } => "tip too large",
 ///         UnavailableReason::OverBudget => "not loaded",
+///         UnavailableReason::NoTipShape { .. } => "no tip shape",
 ///     }
 /// }
 /// ```
@@ -134,10 +141,11 @@ pub enum UnavailableReason {
     NoShapePng,
     UnsupportedTipKind(String),
     Corrupt(String),
-    /// The preset names a `sampledData` uuid that no sampled tip in the file
-    /// carries. `uuid` is that uuid.
+    /// The tip the brush links is not in the file. `id` is the link: the
+    /// `sampledData` uuid of an `.abr` preset, or the file name of a Krita
+    /// preset's tip, its md5 when it has no file name.
     MissingTip {
-        uuid: String,
+        id: String,
     },
     /// A side over [`procreate::MAX_PNG_DIMENSION`], or a decode over
     /// [`procreate::MAX_ENTRY_BYTES`], counted as [`TipImageError::TooLarge`]
@@ -150,6 +158,13 @@ pub enum UnavailableReason {
     /// tips past [`MAX_PREVIEW_BYTES`]. Every later entry that has a tip to
     /// render is `OverBudget` too, and its tip is not decoded.
     OverBudget,
+    /// A Krita preset whose paintop paints without a tip shape, such as
+    /// `deformbrush` or `curvebrush`, or a MyPaint preset, whose `paintop` is
+    /// `mypaintbrush`. Its thumbnail, if any, is in
+    /// [`PreviewEntry::thumbnail`].
+    NoTipShape {
+        paintop: String,
+    },
 }
 
 #[derive(Debug)]
@@ -176,6 +191,16 @@ pub enum Format {
     Abr,
     Brush,
     Brushset,
+    /// A Krita preset.
+    Kpp,
+    /// A MyPaint preset.
+    Myb,
+    /// A Krita resource bundle.
+    Bundle,
+    /// A GIMP tip.
+    Gbr,
+    /// A GIMP image hose.
+    Gih,
 }
 
 /// Which entries a [`preview`] returns.
@@ -240,7 +265,9 @@ impl Take {
 /// all it needs is not stopped, and `keep_going` is not called after that.
 ///
 /// The entries of a file are the rows of an `.abr` preview, the members a
-/// `.brushset` lists, or the single brush of a `.brush`.
+/// `.brushset` lists, the single brush of a `.brush`, the presets a `.bundle`
+/// lists, or the single preset or tip of a `.kpp`, `.myb`, `.gbr` or `.gih`.
+/// [`krita`] describes how a Krita file's entries are built.
 pub fn preview(
     bytes: &[u8],
     format: Format,
@@ -252,6 +279,11 @@ pub fn preview(
         Format::Abr => abr(bytes, opts, take, keep_going, MAX_PREVIEW_BYTES),
         Format::Brush => brush(bytes, opts, take, keep_going, MAX_PREVIEW_BYTES),
         Format::Brushset => brushset(bytes, opts, take, keep_going, MAX_PREVIEW_BYTES),
+        Format::Kpp => krita::preview_kpp(bytes, opts, take, keep_going, MAX_PREVIEW_BYTES),
+        Format::Myb => krita::preview_myb(bytes, opts, take, keep_going, MAX_PREVIEW_BYTES),
+        Format::Bundle => krita::preview_bundle(bytes, opts, take, keep_going, MAX_PREVIEW_BYTES),
+        Format::Gbr => krita::preview_gbr(bytes, opts, take, keep_going, MAX_PREVIEW_BYTES),
+        Format::Gih => krita::preview_gih(bytes, opts, take, keep_going, MAX_PREVIEW_BYTES),
     }
 }
 
@@ -285,6 +317,14 @@ impl Budget {
             },
             unavailable => unavailable,
         }
+    }
+
+    /// Keeps a thumbnail only if it fits in what is left. A thumbnail that
+    /// does not fit spends the budget for good, as a tip does.
+    fn keep(&mut self, thumbnail: Vec<u8>) -> Option<Vec<u8>> {
+        let rest = self.0?.checked_sub(thumbnail.len());
+        self.0 = rest;
+        rest.map(|_| thumbnail)
     }
 }
 
@@ -431,7 +471,7 @@ fn abr_entry(
             SampledBrush::Unavailable(brush) => {
                 let reason = match &brush.cause {
                     UnavailableTip::Missing { uuid } => {
-                        UnavailableReason::MissingTip { uuid: uuid.clone() }
+                        UnavailableReason::MissingTip { id: uuid.clone() }
                     }
                     UnavailableTip::Unreadable(message) => {
                         UnavailableReason::Corrupt(message.clone())
@@ -485,6 +525,7 @@ fn abr_entry(
         name,
         tip,
         source_dimensions,
+        thumbnail: None,
     }
 }
 
@@ -674,6 +715,7 @@ impl Member {
                 MemberTip::Budgeted(tip) => tip,
             },
             source_dimensions: self.source_dimensions,
+            thumbnail: None,
         }
     }
 }
@@ -774,14 +816,14 @@ mod tests {
         static READS: Cell<usize> = const { Cell::new(0) };
     }
 
-    /// Called once per `.abr` row or Procreate member read, before any of
-    /// its tip is read or decoded.
+    /// Called once per `.abr` row, Procreate member or Krita bundle preset
+    /// read, before any of its tip is read or decoded.
     pub(super) fn record_read() {
         READS.with(|count| count.set(count.get() + 1));
     }
 
     /// Rows and members read by `f` on this thread.
-    fn reads<T>(f: impl FnOnce() -> T) -> usize {
+    pub(super) fn reads<T>(f: impl FnOnce() -> T) -> usize {
         READS.with(|count| count.set(0));
         f();
         READS.with(Cell::get)
