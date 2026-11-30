@@ -6,7 +6,9 @@ use super::{
     parse_gbr, parse_gih, parse_kpp, parse_myb, Bundle, FileFormat, GimpBrush, GimpPixels,
     KppPreset, MaskFalloff, MaskGenerator, MaskShape, ParamValue, Preset, Tip, TipSource,
 };
-use crate::bitmap::{decode_guarded, tip_plane, DecodedImage, GuardedDecodeError, PixelFormat};
+use crate::bitmap::{
+    decode_guarded, tip_plane, DecodedImage, GuardedDecodeError, PixelFormat, TipSample,
+};
 use crate::procreate::{MAX_ENTRY_BYTES, MAX_PNG_DIMENSION};
 use crate::{
     check_max_cell, tip_preview, Budget, GrayscaleBitmap, PreviewEntry, PreviewError,
@@ -61,7 +63,7 @@ impl Shape<'_> {
                         &GrayscaleBitmap {
                             width: image.width,
                             height: image.height,
-                            data: tip_plane(image, crate::bitmap::TipSample::InkTimesAlpha),
+                            data: tip_plane(image, TipSample::InkTimesAlpha),
                         },
                         max_cell,
                     ),
@@ -93,7 +95,7 @@ fn gimp_tip(brush: GimpBrush) -> GrayscaleBitmap {
                 format: PixelFormat::Rgba8,
                 bytes,
             },
-            crate::bitmap::TipSample::InkTimesAlpha,
+            TipSample::InkTimesAlpha,
         ),
     };
     GrayscaleBitmap {
