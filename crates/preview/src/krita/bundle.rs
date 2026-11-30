@@ -51,8 +51,8 @@ pub struct BundleResource {
     pub resource_type: String,
     /// The member's path in the zip, such as `brushes/tip.png`.
     pub path: String,
-    /// The manifest's `md5sum`, hex. Krita does not check it, and nor does
-    /// this reader.
+    /// The manifest's `md5sum`, hex. Neither Krita nor this reader checks it
+    /// against the member.
     pub md5: String,
     pub tags: Vec<String>,
 }
@@ -84,8 +84,7 @@ pub enum TipSource<'p> {
 
 impl<'a> Bundle<'a> {
     /// Opens a bundle: the zip, `META-INF/manifest.xml` and `meta.xml`, which
-    /// Krita requires. The zip opens with the guards of
-    /// [`Zip::open`](crate::procreate::Zip::open).
+    /// Krita requires. The zip opens with the guards of [`Zip::open`].
     ///
     /// The resource list follows Krita's: a manifest entry without a
     /// `full-path`, `media-type` or `md5sum` is skipped, an entry whose member
@@ -148,9 +147,9 @@ impl<'a> Bundle<'a> {
         Ok(Preset::MyPaint(preset))
     }
 
-    /// The bytes of the member at `path`, of at most
-    /// [`MAX_ENTRY_BYTES`](crate::procreate::MAX_ENTRY_BYTES), or `None` when
-    /// the zip has no such member. `preview.png` is the bundle's thumbnail.
+    /// The bytes of the member at `path`, of at most [`MAX_ENTRY_BYTES`], or
+    /// `None` when the zip has no such member. `preview.png` is the bundle's
+    /// thumbnail.
     pub fn read_member(&mut self, path: &str) -> Result<Option<Vec<u8>>, KritaError> {
         if !self.zip.contains(path) {
             return Ok(None);
@@ -244,10 +243,10 @@ fn parse_manifest(bytes: &[u8]) -> Result<Vec<BundleResource>, KritaError> {
     let mut index = HashMap::new();
     let mut depth = 0usize;
     let mut root = false;
-    // The entry being read, whether its first `tags` was seen and is open,
-    // and the text of the `tag` being read.
+    // The entry being read, whether its first `tags` was seen, whether that
+    // `tags` is open, and the text of the `tag` being read.
     let mut entry: Option<BundleResource> = None;
-    let mut tags = (false, false);
+    let (mut tags_seen, mut in_tags) = (false, false);
     let mut tag: Option<Text> = None;
     loop {
         let (namespace, event) = reader
@@ -267,12 +266,13 @@ fn parse_manifest(bytes: &[u8]) -> Result<Vec<BundleResource>, KritaError> {
                     0 => return Err(malformed(format!("{MANIFEST} root is not a manifest"))),
                     1 if local.as_ref() == b"file-entry" && in_manifest => {
                         entry = file_entry(&reader, e)?;
-                        tags = (false, false);
+                        tags_seen = false;
                     }
-                    2 if entry.is_some() && local.as_ref() == b"tags" && !tags.0 => {
-                        tags = (true, matches!(event, Event::Start(_)));
+                    2 if entry.is_some() && local.as_ref() == b"tags" && !tags_seen => {
+                        tags_seen = true;
+                        in_tags = matches!(event, Event::Start(_));
                     }
-                    3 if tags.1 && local.as_ref() == b"tag" && tag.is_none() => {
+                    3 if in_tags && local.as_ref() == b"tag" && tag.is_none() => {
                         tag = Some(Text::default());
                     }
                     _ => {}
@@ -294,8 +294,8 @@ fn parse_manifest(bytes: &[u8]) -> Result<Vec<BundleResource>, KritaError> {
                 entry.tags.push(text.finish());
             }
         }
-        if depth == 2 && tags.1 && !matches!(event, Event::Start(_)) {
-            tags.1 = false;
+        if depth == 2 && !matches!(event, Event::Start(_)) {
+            in_tags = false;
         }
         if depth == 1 && !matches!(event, Event::Start(_)) {
             if let Some(entry) = entry.take() {

@@ -195,8 +195,8 @@ enum Open {
 
 /// Reads `<Preset>`: its attributes, its `<param>` children and, at version
 /// `5.0`, the `<resource>` children of its first `<resources>`. Other
-/// elements are skipped. Krita does not check the root's name, and nor does
-/// this.
+/// elements are skipped. The root's name is not checked, as Krita does not
+/// check it.
 fn parse_preset(xml: &str, version: KppVersion) -> Result<Parts, KritaError> {
     let mut reader = Reader::from_str(xml);
     let mut depth = 0usize;

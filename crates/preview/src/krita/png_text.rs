@@ -42,8 +42,7 @@ pub(super) fn find<'a, const N: usize>(
             )));
         }
         let end = 8 + len as usize + 4;
-        let data = rest.get(8..end - 4).ok_or_else(truncated)?;
-        rest.get(..end).ok_or_else(truncated)?;
+        let data = &rest.get(..end).ok_or_else(truncated)?[8..end - 4];
         let chunk: fn(&'a [u8]) -> TextChunk<'a> = match &header[4..8] {
             b"tEXt" => TextChunk::Text,
             b"zTXt" => TextChunk::Compressed,
