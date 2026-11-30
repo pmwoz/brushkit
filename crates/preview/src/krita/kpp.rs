@@ -126,6 +126,15 @@ pub fn parse_kpp(bytes: &[u8]) -> Result<KppPreset, KritaError> {
     read(bytes).map(|preset| preset.with_thumbnail(bytes.to_vec()))
 }
 
+/// [`parse_kpp`] of bytes the caller owns, which become the thumbnail
+/// without a copy.
+pub(super) fn parse_owned(bytes: Vec<u8>) -> Result<KppPreset, KritaError> {
+    if bytes.len() > MAX_PRESET_FILE_BYTES {
+        return Err(too_large(".kpp file", bytes.len(), MAX_PRESET_FILE_BYTES));
+    }
+    read(&bytes).map(|preset| preset.with_thumbnail(bytes))
+}
+
 struct Parts {
     name: String,
     paintop_id: String,

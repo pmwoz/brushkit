@@ -17,6 +17,7 @@
 //! is checked against a limit before anything is allocated from it.
 
 mod brush;
+mod bundle;
 mod gimp;
 mod kpp;
 mod mypaint;
@@ -24,6 +25,9 @@ mod png_text;
 mod xml;
 
 pub use brush::{BrushDefinition, FileFormat, MaskFalloff, MaskGenerator, MaskShape, Tip};
+pub use bundle::{
+    Bundle, BundleMeta, BundleResource, Preset, TipSource, MAX_MANIFEST_BYTES, MAX_META_BYTES,
+};
 pub use gimp::{
     parse_gbr, parse_gih, GimpBrush, GimpHose, GimpPixels, MAX_GIH_CELLS, MAX_GIMP_DIMENSION,
 };
@@ -50,6 +54,9 @@ pub enum KritaError {
     /// A version or kind the reader does not support, such as a `.kpp`
     /// version other than `2.2` and `5.0`.
     Unsupported(String),
+    /// A bundle has no member of this name: `META-INF/manifest.xml`,
+    /// `meta.xml`, or the preset a read asked for.
+    MissingMember(String),
 }
 
 impl std::fmt::Display for KritaError {
@@ -59,6 +66,7 @@ impl std::fmt::Display for KritaError {
                 write!(f, "{what} is {size}, over the limit of {limit}")
             }
             KritaError::Malformed(msg) | KritaError::Unsupported(msg) => f.write_str(msg),
+            KritaError::MissingMember(name) => write!(f, "the bundle has no {name}"),
         }
     }
 }

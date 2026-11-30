@@ -97,6 +97,25 @@ fn png_file(width: u32, height: u32, bit_depth: u8, color_type: u8, scanlines: &
     png
 }
 
+/// A Krita `.kpp`: a 1x1 gray PNG with `version` and `preset` as `tEXt`
+/// chunks before `IEND`.
+pub fn kpp_file(version: &str, preset: &str) -> Vec<u8> {
+    let png = gray_png(1, 1, 0);
+    let iend = png.len() - 12;
+    let mut out = png[..iend].to_vec();
+    for (key, value) in [("version", version), ("preset", preset)] {
+        let mut chunk = b"tEXt".to_vec();
+        chunk.extend_from_slice(key.as_bytes());
+        chunk.push(0);
+        chunk.extend_from_slice(value.as_bytes());
+        out.extend_from_slice(&(chunk.len() as u32 - 4).to_be_bytes());
+        out.extend_from_slice(&chunk);
+        out.extend_from_slice(&crc32(&chunk).to_be_bytes());
+    }
+    out.extend_from_slice(&png[iend..]);
+    out
+}
+
 /// `height` unfiltered rows of `width` 8-bit gray pixels of `fill`.
 fn gray_scanlines(width: u32, height: u32, fill: u8) -> Vec<u8> {
     let mut scanlines = Vec::new();

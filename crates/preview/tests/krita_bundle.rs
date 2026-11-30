@@ -1,0 +1,304 @@
+//! Bundles built by hand: the manifest and meta rules Krita follows, lazy
+//! preset reads and tip lookup.
+
+mod common;
+
+use brushkit_preview::krita::{
+    Bundle, BundleResource, KritaError, Preset, TipSource, MAX_MANIFEST_BYTES,
+};
+use common::{declare_size, gray_png, kpp_file, zip_with};
+
+const MANIFEST_OPEN: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0" manifest:version="1.2">
+ <manifest:file-entry manifest:media-type="application/x-krita-resourcebundle" manifest:full-path="/"/>
+"#;
+const MANIFEST_CLOSE: &str = "</manifest:manifest>";
+
+const META: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<meta:meta xmlns:meta="urn:oasis:names:tc:opendocument:xmlns:meta:1.0" xmlns:dc="http://purl.org/dc/elements/1.1">
+ <meta:generator>Krita (5.3.1)</meta:generator>
+ <dc:title>Test &amp; set</dc:title>
+ <dc:title>Second title</dc:title>
+ <meta:meta-userdefined meta:name="tag" meta:value="Ink"/>
+ <meta:meta-userdefined meta:name="license" meta:value="CC-0"/>
+</meta:meta>"#;
+
+fn entry(media_type: &str, path: &str, md5: &str) -> String {
+    format!(
+        r#" <manifest:file-entry manifest:media-type="{media_type}" manifest:full-path="{path}" manifest:md5sum="{md5}"/>
+"#
+    )
+}
+
+fn manifest(entries: &[String]) -> String {
+    format!("{MANIFEST_OPEN}{}{MANIFEST_CLOSE}", entries.concat())
+}
+
+fn file_tip_preset(name: &str, file_name: &str, md5: &str) -> String {
+    format!(
+        r#"<Preset name="{name}" paintopid="paintbrush"><param name="brush_definition"><![CDATA[<Brush type="png_brush" filename="{file_name}" md5sum="{md5}" BrushVersion="2"/>]]></param></Preset>"#
+    )
+}
+
+const MYB: &str = r#"{"version": 3, "settings": {"opaque": {"base_value": 1, "inputs": {}}}}"#;
+
+/// A bundle with a linked preset, a preset whose tip only Krita ships, an
+/// auto-tip preset, a MyPaint preset with its thumbnail, and manifest entries
+/// Krita skips.
+fn bundle() -> Vec<u8> {
+    let tip = gray_png(2, 2, 9);
+    let other_tip = gray_png(1, 1, 1);
+    let linked = kpp_file("2.2", &file_tip_preset("Linked", "tip.png", "aa11"));
+    let by_name = kpp_file("2.2", &file_tip_preset("By_Name", "other.png", "ffff"));
+    let missing = kpp_file("2.2", &file_tip_preset("Missing", "default.png", "eeee"));
+    let auto = kpp_file(
+        "2.2",
+        r#"<Preset name="Auto" paintopid="paintbrush"><param name="brush_definition"><![CDATA[<Brush type="auto_brush"/>]]></param></Preset>"#,
+    );
+    let manifest = manifest(&[
+        entry("paintoppresets", "paintoppresets/Linked.kpp", "01"),
+        entry("paintoppresets", "paintoppresets/By_Name.kpp", "02"),
+        entry("paintoppresets", "paintoppresets/Missing.kpp", "03"),
+        entry("paintoppresets", "paintoppresets/Auto.kpp", "04"),
+        entry("paintoppresets", "paintoppresets/Pen.myb", "05"),
+        entry("brushes", "brushes/tip.png", "AA11"),
+        entry("brushes", "brushes/other.png", "0000"),
+        entry("brushes", "brushes/tip.png", "aa11"),
+        entry("brushes", "brushes/gone.png", "06"),
+        r#" <manifest:file-entry manifest:media-type="brushes" manifest:full-path="brushes/tip.png"/>
+"#
+        .to_string(),
+    ]);
+    zip_with(&[
+        ("mimetype", b"application/x-krita-resourcebundle".as_slice()),
+        ("META-INF/manifest.xml", manifest.as_bytes()),
+        ("meta.xml", META.as_bytes()),
+        ("preview.png", &tip),
+        ("paintoppresets/Linked.kpp", &linked),
+        ("paintoppresets/By_Name.kpp", &by_name),
+        ("paintoppresets/Missing.kpp", &missing),
+        ("paintoppresets/Auto.kpp", &auto),
+        ("paintoppresets/Pen.myb", MYB.as_bytes()),
+        ("paintoppresets/Pen_prev.png", &tip),
+        ("paintoppresets/Unlisted.kpp", &auto),
+        ("brushes/tip.png", &tip),
+        ("brushes/other.png", &other_tip),
+    ])
+}
+
+fn kpp(bundle: &mut Bundle, path: &str) -> brushkit_preview::krita::KppPreset {
+    match bundle.read_preset(path).unwrap() {
+        Preset::Kpp(preset) => preset,
+        preset => panic!("{path}: {preset:?}"),
+    }
+}
+
+#[test]
+fn lists_resources_as_krita_does() {
+    let bytes = bundle();
+    let bundle = Bundle::open(&bytes).unwrap();
+    let listed: Vec<_> = bundle
+        .resources()
+        .iter()
+        .map(|r| (r.resource_type.as_str(), r.path.as_str(), r.md5.as_str()))
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            ("paintoppresets", "paintoppresets/Linked.kpp", "01"),
+            ("paintoppresets", "paintoppresets/By_Name.kpp", "02"),
+            ("paintoppresets", "paintoppresets/Missing.kpp", "03"),
+            ("paintoppresets", "paintoppresets/Auto.kpp", "04"),
+            ("paintoppresets", "paintoppresets/Pen.myb", "05"),
+            ("brushes", "brushes/tip.png", "aa11"),
+            ("brushes", "brushes/other.png", "0000"),
+        ]
+    );
+    let presets: Vec<_> = bundle.presets().map(|r| r.path.as_str()).collect();
+    assert_eq!(presets.len(), 5);
+    assert!(!presets.contains(&"paintoppresets/Unlisted.kpp"));
+}
+
+#[test]
+fn reads_meta_as_krita_does() {
+    let bytes = bundle();
+    let bundle = Bundle::open(&bytes).unwrap();
+    let meta = bundle.meta();
+    assert_eq!(meta.elements["dc:title"], "Test & set");
+    assert_eq!(meta.elements["meta:generator"], "Krita (5.3.1)");
+    assert_eq!(
+        meta.user_defined,
+        [
+            ("tag".to_string(), "Ink".to_string()),
+            ("license".to_string(), "CC-0".to_string())
+        ]
+    );
+}
+
+#[test]
+fn reads_presets_one_at_a_time() {
+    let bytes = bundle();
+    let mut bundle = Bundle::open(&bytes).unwrap();
+    let linked = kpp(&mut bundle, "paintoppresets/Linked.kpp");
+    assert_eq!(linked.name, "Linked");
+    assert!(linked.thumbnail.starts_with(b"\x89PNG"));
+    let Preset::MyPaint(pen) = bundle.read_preset("paintoppresets/Pen.myb").unwrap() else {
+        panic!("MyPaint preset");
+    };
+    assert_eq!(pen.name, "Pen");
+    assert_eq!(pen.thumbnail, Some(gray_png(2, 2, 9)));
+    assert_eq!(pen.settings["opaque"].base_value, 1.0);
+    let unlisted = kpp(&mut bundle, "paintoppresets/Unlisted.kpp");
+    assert_eq!(unlisted.name, "Auto");
+    assert_eq!(
+        bundle.read_member("preview.png").unwrap(),
+        Some(gray_png(2, 2, 9))
+    );
+    assert_eq!(bundle.read_member("nothing.png").unwrap(), None);
+    assert!(matches!(
+        bundle.read_preset("paintoppresets/Nope.kpp"),
+        Err(KritaError::MissingMember(_))
+    ));
+    assert!(matches!(
+        bundle.read_preset("brushes/tip.png"),
+        Err(KritaError::Unsupported(_))
+    ));
+}
+
+#[test]
+fn resolves_tips_by_md5_then_file_name() {
+    let bytes = bundle();
+    let mut bundle = Bundle::open(&bytes).unwrap();
+    let linked = kpp(&mut bundle, "paintoppresets/Linked.kpp");
+    assert_eq!(
+        bundle.resolve_tip(&linked).unwrap(),
+        Some(TipSource::Bundled {
+            path: "brushes/tip.png".into(),
+            bytes: gray_png(2, 2, 9)
+        })
+    );
+    let by_name = kpp(&mut bundle, "paintoppresets/By_Name.kpp");
+    assert_eq!(
+        bundle.resolve_tip(&by_name).unwrap(),
+        Some(TipSource::Bundled {
+            path: "brushes/other.png".into(),
+            bytes: gray_png(1, 1, 1)
+        })
+    );
+    let missing = kpp(&mut bundle, "paintoppresets/Missing.kpp");
+    assert_eq!(
+        bundle.resolve_tip(&missing).unwrap(),
+        Some(TipSource::Missing)
+    );
+    let auto = kpp(&mut bundle, "paintoppresets/Auto.kpp");
+    assert_eq!(bundle.resolve_tip(&auto).unwrap(), None);
+}
+
+#[test]
+fn embedded_tips_win_over_the_bundle() {
+    let preset = r#"<Preset paintopid="paintbrush"><param name="brush_definition"><![CDATA[<Brush type="png_brush" filename="tip.png" md5sum="aa11"/>]]></param><resources><resource type="brushes" md5sum="aa11" name="tip" filename="tip.png">AQI=</resource></resources></Preset>"#;
+    let embedded = kpp_file("5.0", preset);
+    let manifest = manifest(&[
+        entry("paintoppresets", "paintoppresets/E.kpp", "01"),
+        entry("brushes", "brushes/tip.png", "aa11"),
+    ]);
+    let bytes = zip_with(&[
+        ("META-INF/manifest.xml", manifest.as_bytes()),
+        ("meta.xml", META.as_bytes()),
+        ("paintoppresets/E.kpp", &embedded),
+        ("brushes/tip.png", b"bundled".as_slice()),
+    ]);
+    let mut bundle = Bundle::open(&bytes).unwrap();
+    let preset = kpp(&mut bundle, "paintoppresets/E.kpp");
+    let Some(TipSource::Embedded(resource)) = bundle.resolve_tip(&preset).unwrap() else {
+        panic!("embedded tip");
+    };
+    assert_eq!(resource.bytes, [1, 2]);
+}
+
+#[test]
+fn rejects_bundles_krita_rejects() {
+    let manifest_ok = manifest(&[]);
+    type Members<'a> = Vec<(&'a str, &'a [u8])>;
+    let cases: [(&str, Members); 5] = [
+        ("no manifest", vec![("meta.xml", META.as_bytes())]),
+        (
+            "no meta",
+            vec![("META-INF/manifest.xml", manifest_ok.as_bytes())],
+        ),
+        (
+            "manifest without its namespace",
+            vec![
+                (
+                    "META-INF/manifest.xml",
+                    b"<manifest:manifest><manifest:file-entry/></manifest:manifest>".as_slice(),
+                ),
+                ("meta.xml", META.as_bytes()),
+            ],
+        ),
+        (
+            "meta with another root",
+            vec![
+                ("META-INF/manifest.xml", manifest_ok.as_bytes()),
+                ("meta.xml", b"<meta/>".as_slice()),
+            ],
+        ),
+        (
+            "unclosed manifest",
+            vec![
+                ("META-INF/manifest.xml", MANIFEST_OPEN.as_bytes()),
+                ("meta.xml", META.as_bytes()),
+            ],
+        ),
+    ];
+    for (case, members) in cases {
+        let bytes = zip_with(&members);
+        let err = Bundle::open(&bytes).expect_err(case);
+        let expected = match case {
+            "no manifest" | "no meta" => matches!(err, KritaError::MissingMember(_)),
+            _ => matches!(err, KritaError::Malformed(_)),
+        };
+        assert!(expected, "{case}: {err:?}");
+    }
+    assert!(matches!(
+        Bundle::open(b"not a zip"),
+        Err(KritaError::Malformed(_))
+    ));
+}
+
+#[test]
+fn an_oversize_manifest_is_rejected_before_it_is_read() {
+    let manifest = manifest(&[]);
+    let bytes = zip_with(&[
+        ("META-INF/manifest.xml", manifest.as_bytes()),
+        ("meta.xml", META.as_bytes()),
+    ]);
+    let bytes = declare_size(bytes, MAX_MANIFEST_BYTES as u32 + 1);
+    assert!(matches!(
+        Bundle::open(&bytes),
+        Err(KritaError::TooLarge { .. })
+    ));
+}
+
+#[test]
+fn resources_carry_their_tags() {
+    let manifest = format!(
+        r#"{MANIFEST_OPEN} <manifest:file-entry manifest:media-type="brushes" manifest:full-path="brushes/a.png" manifest:md5sum="01"><manifest:tags><manifest:tag>Ink</manifest:tag><manifest:tag>Wet</manifest:tag></manifest:tags></manifest:file-entry>
+{MANIFEST_CLOSE}"#
+    );
+    let bytes = zip_with(&[
+        ("META-INF/manifest.xml", manifest.as_bytes()),
+        ("meta.xml", META.as_bytes()),
+        ("brushes/a.png", b"a".as_slice()),
+    ]);
+    let bundle = Bundle::open(&bytes).unwrap();
+    assert_eq!(
+        bundle.resources(),
+        [BundleResource {
+            resource_type: "brushes".into(),
+            path: "brushes/a.png".into(),
+            md5: "01".into(),
+            tags: vec!["Ink".into(), "Wet".into()],
+        }]
+    );
+}
