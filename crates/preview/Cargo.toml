@@ -32,6 +32,8 @@ zip.workspace = true
 # The tests encode JPEG fixtures and compare zune-jpeg with image's decoder.
 # BMP tests the path through `image`'s own decoders.
 image = { workspace = true, features = ["jpeg", "bmp"] }
+# The Krita corpus test checks embedded resources against their md5.
+md5 = "0.7.0"
 
 [features]
 default = ["text"]
