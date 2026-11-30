@@ -73,11 +73,13 @@ name = "brushkit-preview"
 version = "0.14.1"
 dependencies = [
  "ab_glyph",
+ "base64",
  "brushkit-abr",
  "flate2",
  "image",
  "plist",
  "png",
+ "quick-xml",
  "zip",
  "zune-core",
  "zune-jpeg",

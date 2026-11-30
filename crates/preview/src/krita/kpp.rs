@@ -1,0 +1,515 @@
+//! Krita presets, `.kpp`: a PNG whose image is the thumbnail and whose text
+//! chunks carry the preset.
+
+use super::brush::{self, BrushDefinition, Tip};
+use super::xml::{self, attributes, Text};
+use super::{malformed, png_text, too_large, KritaError};
+use base64::alphabet::STANDARD;
+use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
+use base64::Engine;
+use quick_xml::events::Event;
+use quick_xml::Reader;
+use std::borrow::Cow;
+use std::collections::BTreeMap;
+
+/// The most bytes of a preset file, `.kpp` or `.myb`, or of a MyPaint
+/// thumbnail. The largest of 539 real `.kpp` files is 521,797 bytes, a preset
+/// that embeds a 512x512 pattern, and the limit leaves room for larger
+/// embedded tips and patterns. A `.kpp` thumbnail is the file itself, so a
+/// read preset holds at most this many bytes of it.
+pub const MAX_PRESET_FILE_BYTES: usize = 64 * 1024 * 1024;
+/// The most bytes of a `.kpp`'s `preset` text after inflating. The largest of
+/// 539 real presets is 584,098 bytes, most of it one `bytearray` param that
+/// holds a pattern PNG as base64.
+pub const MAX_PRESET_XML_BYTES: usize = 32 * 1024 * 1024;
+/// The most `<param>` elements of one preset. The 539 real presets hold at
+/// most 225.
+pub const MAX_PRESET_PARAMS: usize = 10_000;
+/// The most embedded `<resource>` elements of one preset. The real presets
+/// that embed resources hold at most 2, a tip and a pattern.
+pub const MAX_PRESET_RESOURCES: usize = 256;
+
+/// A Krita preset.
+#[derive(Debug, Clone, PartialEq)]
+pub struct KppPreset {
+    /// The `name` attribute. Krita shows underscores in it as spaces.
+    pub name: String,
+    /// The paintop, such as `paintbrush` or `colorsmudge`. Never empty.
+    pub paintop_id: String,
+    pub version: KppVersion,
+    /// Every `<param>` but `brush_definition`, by name, as Krita stores it.
+    /// When a name repeats, the last one wins, as in Krita.
+    pub params: BTreeMap<String, ParamValue>,
+    /// The `brush_definition` param, `None` when the preset has none or it is
+    /// empty, as for paintops that draw without a tip.
+    pub brush: Option<BrushDefinition>,
+    /// The `<resources>` the preset embeds, in file order. Krita reads them
+    /// only at version `5.0`, so at `2.2` this is empty.
+    pub resources: Vec<Resource>,
+    /// The `.kpp` file's own bytes, a PNG whose image is the preset's
+    /// thumbnail. The reader does not decode it.
+    pub thumbnail: Vec<u8>,
+}
+
+/// The `version` text of a `.kpp`. Krita reads no other.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KppVersion {
+    /// `2.2`, every preset Krita 4 and the presets Krita 5 ships.
+    V2_2,
+    /// `5.0`, what Krita 5 writes. Only this version embeds resources.
+    V5_0,
+}
+
+/// A `<param>` value. Krita decodes a `bytearray` param from base64 and
+/// reads every other type as text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ParamValue {
+    Text(String),
+    Bytes(Vec<u8>),
+}
+
+/// A resource a preset embeds, such as its tip or its pattern.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Resource {
+    /// The resource type, such as `brushes` or `patterns`.
+    pub resource_type: String,
+    pub name: String,
+    pub file_name: String,
+    /// The `md5sum` attribute, hex, `None` when absent or empty. The reader
+    /// does not check it against `bytes`.
+    pub md5: Option<String>,
+    /// The resource file, decoded from base64.
+    pub bytes: Vec<u8>,
+}
+
+impl KppPreset {
+    /// The embedded resource that holds this preset's file tip, found as
+    /// Krita finds a tip: by md5 first, then by file name, among the
+    /// `brushes` resources. `None` when the tip is not a file or the preset
+    /// does not embed it.
+    pub fn embedded_tip(&self) -> Option<&Resource> {
+        let (md5, file_name) = self.tip_link()?;
+        md5.and_then(|md5| self.embedded_brush(|r| r.has_md5(md5)))
+            .or_else(|| self.embedded_brush(|r| !file_name.is_empty() && r.file_name == file_name))
+    }
+
+    /// The md5 and file name a file tip links, `None` for any other tip. An
+    /// empty file name links nothing.
+    pub(super) fn tip_link(&self) -> Option<(Option<&str>, &str)> {
+        match &self.brush.as_ref()?.tip {
+            Tip::File { file_name, md5, .. } => Some((md5.as_deref(), file_name)),
+            _ => None,
+        }
+    }
+
+    pub(super) fn embedded_brush(&self, matches: impl Fn(&Resource) -> bool) -> Option<&Resource> {
+        self.resources
+            .iter()
+            .find(|r| r.resource_type == "brushes" && matches(r))
+    }
+}
+
+impl Resource {
+    pub(super) fn has_md5(&self, md5: &str) -> bool {
+        self.md5
+            .as_deref()
+            .is_some_and(|m| m.eq_ignore_ascii_case(md5))
+    }
+}
+
+/// Reads a `.kpp` file of at most [`MAX_PRESET_FILE_BYTES`]. The image is not
+/// decoded, so a preset with a broken thumbnail reads.
+pub fn parse_kpp(bytes: &[u8]) -> Result<KppPreset, KritaError> {
+    if bytes.len() > MAX_PRESET_FILE_BYTES {
+        return Err(too_large(".kpp file", bytes.len(), MAX_PRESET_FILE_BYTES));
+    }
+    read(bytes).map(|preset| preset.with_thumbnail(bytes.to_vec()))
+}
+
+struct Parts {
+    name: String,
+    paintop_id: String,
+    version: KppVersion,
+    params: BTreeMap<String, ParamValue>,
+    brush: Option<BrushDefinition>,
+    resources: Vec<Resource>,
+}
+
+impl Parts {
+    fn with_thumbnail(self, thumbnail: Vec<u8>) -> KppPreset {
+        KppPreset {
+            name: self.name,
+            paintop_id: self.paintop_id,
+            version: self.version,
+            params: self.params,
+            brush: self.brush,
+            resources: self.resources,
+            thumbnail,
+        }
+    }
+}
+
+fn read(bytes: &[u8]) -> Result<Parts, KritaError> {
+    let [version, preset] = png_text::find(bytes, ["version", "preset"])?;
+    let version = version
+        .ok_or_else(|| malformed(".kpp has no version text"))?
+        .read(".kpp version", 16)?;
+    let version = match version.as_str() {
+        "2.2" => KppVersion::V2_2,
+        "5.0" => KppVersion::V5_0,
+        _ => return Err(KritaError::Unsupported(format!(".kpp version {version:?}"))),
+    };
+    let preset = preset
+        .ok_or_else(|| malformed(".kpp has no preset text"))?
+        .read(".kpp preset text", MAX_PRESET_XML_BYTES)?;
+    // Krita's own repair for presets saved with a CDATA section nested in a
+    // curve.
+    let preset = if preset.contains("<curve><![CDATA[") || preset.contains("]]></curve>") {
+        Cow::Owned(
+            preset
+                .replace("<curve><![CDATA[", "<curve>")
+                .replace("]]></curve>", "</curve>"),
+        )
+    } else {
+        Cow::Borrowed(preset.as_str())
+    };
+    parse_preset(&preset, version)
+}
+
+const WHAT: &str = "preset XML";
+
+/// What a `<param>` or `<resource>` being read becomes when it closes.
+enum Open {
+    Param { name: String, bytes: bool },
+    Resource(BTreeMap<String, String>),
+}
+
+/// Reads `<Preset>`: its attributes, its `<param>` children and, at version
+/// `5.0`, the `<resource>` children of its first `<resources>`. Other
+/// elements are skipped. Krita does not check the root's name, and nor does
+/// this.
+fn parse_preset(xml: &str, version: KppVersion) -> Result<Parts, KritaError> {
+    let mut reader = Reader::from_str(xml);
+    let mut depth = 0usize;
+    let mut root = None;
+    let mut params = BTreeMap::new();
+    let mut param_count = 0;
+    let mut brush = None;
+    let mut resources = Vec::new();
+    // The depth of the `<resources>` element being read, and whether one was.
+    let mut in_resources = None;
+    let mut resources_read = false;
+    // The element whose text is being read, the depth it opened at, its text.
+    let mut open: Option<(Open, usize, Text)> = None;
+    loop {
+        let event = reader.read_event().map_err(|e| xml::error(WHAT, e))?;
+        if let Some((_, at, text)) = &mut open {
+            let closes = matches!(event, Event::End(_)) && depth == *at + 1;
+            if !closes {
+                text.push(&event, WHAT)?;
+            }
+        }
+        match &event {
+            Event::Start(e) | Event::Empty(e) => {
+                let element = e.name();
+                let element = element.as_ref();
+                if open.is_some() {
+                    // Text of a nested element counts toward the open one's.
+                } else if depth == 0 {
+                    if root.is_some() {
+                        return Err(malformed("preset XML has two roots"));
+                    }
+                    root = Some(attributes(e, WHAT)?);
+                } else if depth == 1 && element == b"param" {
+                    param_count += 1;
+                    if param_count > MAX_PRESET_PARAMS {
+                        return Err(too_large(
+                            "preset param count",
+                            param_count,
+                            MAX_PRESET_PARAMS,
+                        ));
+                    }
+                    let mut attrs = attributes(e, WHAT)?;
+                    let name = attrs.remove("name").unwrap_or_default();
+                    let bytes = attrs.get("type").map(String::as_str) == Some("bytearray");
+                    open = Some((Open::Param { name, bytes }, depth, Text::default()));
+                } else if depth == 1
+                    && element == b"resources"
+                    && version == KppVersion::V5_0
+                    && !resources_read
+                {
+                    resources_read = true;
+                    in_resources = matches!(event, Event::Start(_)).then_some(depth);
+                } else if depth == 2 && in_resources == Some(1) && element == b"resource" {
+                    if resources.len() == MAX_PRESET_RESOURCES {
+                        return Err(too_large(
+                            "preset resource count",
+                            MAX_PRESET_RESOURCES + 1,
+                            MAX_PRESET_RESOURCES,
+                        ));
+                    }
+                    open = Some((Open::Resource(attributes(e, WHAT)?), depth, Text::default()));
+                }
+                if matches!(event, Event::Start(_)) {
+                    depth += 1;
+                }
+            }
+            Event::End(_) => {
+                depth -= 1;
+                if in_resources == Some(depth) {
+                    in_resources = None;
+                }
+            }
+            Event::GeneralRef(r) => {
+                xml::reference(r, WHAT)?;
+            }
+            Event::Eof => break,
+            _ => {}
+        }
+        // An element closes when the depth returns to where it opened: after
+        // its end tag, or at once when it is empty.
+        if open.as_ref().is_some_and(|(_, at, _)| *at == depth) {
+            let (element, _, text) = open.take().expect("checked above");
+            let text = text.finish();
+            match element {
+                Open::Param { name, .. } if name == "brush_definition" => {
+                    brush = (!text.trim().is_empty())
+                        .then(|| brush::parse(&text))
+                        .transpose()?;
+                }
+                Open::Param { name, bytes } => {
+                    let value = match bytes {
+                        true => ParamValue::Bytes(base64(&text, &name)?),
+                        false => ParamValue::Text(text),
+                    };
+                    params.insert(name, value);
+                }
+                Open::Resource(mut attrs) => resources.push(Resource {
+                    bytes: base64(&text, "embedded resource")?,
+                    resource_type: attrs.remove("type").unwrap_or_default(),
+                    name: attrs.remove("name").unwrap_or_default(),
+                    file_name: attrs.remove("filename").unwrap_or_default(),
+                    md5: attrs.remove("md5sum").filter(|md5| !md5.is_empty()),
+                }),
+            }
+        }
+    }
+    if depth > 0 {
+        return Err(malformed("preset XML has an unclosed element"));
+    }
+    let mut root = root.ok_or_else(|| malformed("preset XML has no root element"))?;
+    let paintop_id = root
+        .remove("paintopid")
+        .filter(|id| !id.is_empty())
+        .ok_or_else(|| malformed("preset has no paintopid"))?;
+    Ok(Parts {
+        name: root.remove("name").unwrap_or_default(),
+        paintop_id,
+        version,
+        params,
+        brush,
+        resources,
+    })
+}
+
+/// Decodes base64 as Qt's lenient decoder does for well-formed input: ASCII
+/// whitespace is skipped and padding is optional. Other stray bytes fail.
+fn base64(text: &str, what: &str) -> Result<Vec<u8>, KritaError> {
+    const ENGINE: GeneralPurpose = GeneralPurpose::new(
+        &STANDARD,
+        GeneralPurposeConfig::new().with_decode_padding_mode(DecodePaddingMode::Indifferent),
+    );
+    let compact: Cow<str> = if text.bytes().any(|b| b.is_ascii_whitespace()) {
+        text.chars().filter(|c| !c.is_ascii_whitespace()).collect()
+    } else {
+        text.into()
+    };
+    ENGINE
+        .decode(compact.as_bytes())
+        .map_err(|e| malformed(format!("{what} is not base64: {e}")))
+}
+
+#[cfg(test)]
+pub(super) mod tests {
+    use super::*;
+    use crate::krita::png_text::tests::{png, zlib};
+    use crate::krita::MaskShape;
+
+    /// A `.kpp` of `version` whose `preset` is a zTXt chunk, as Krita writes.
+    pub(in crate::krita) fn kpp(version: &str, preset: &str) -> Vec<u8> {
+        let mut version_chunk = b"version\0".to_vec();
+        version_chunk.extend_from_slice(version.as_bytes());
+        let mut preset_chunk = b"preset\0\0".to_vec();
+        preset_chunk.extend(zlib(preset.as_bytes()));
+        png(&[
+            (b"IHDR", &[0, 0, 0, 1, 0, 0, 0, 1, 8, 0, 0, 0, 0]),
+            (b"tEXt", &version_chunk),
+            (b"zTXt", &preset_chunk),
+        ])
+    }
+
+    pub(in crate::krita) const LINKED: &str = r#"<Preset name="Ring_Tip" paintopid="paintbrush">
+ <param name="brush_definition" type="string"><![CDATA[<Brush type="png_brush" filename="ring.png" md5sum="AB12" BrushVersion="2" spacing="0.2"/>]]></param>
+ <param name="SizeSensor" type="string"><![CDATA[<params id="pressure"><curve><![CDATA[0,0;1,1;]]></curve></params>]]></param>
+ <param name="Texture/Pattern/Pattern" type="bytearray">aGk=</param>
+ <param name="OldStyle">plain &amp; simple</param>
+ <resources><resource type="brushes" md5sum="ab12" name="ring" filename="ring.png">AAEC</resource></resources>
+</Preset>"#;
+
+    #[test]
+    fn reads_a_preset_its_params_tip_and_thumbnail() {
+        let bytes = kpp("5.0", LINKED);
+        let preset = parse_kpp(&bytes).unwrap();
+        assert_eq!(preset.name, "Ring_Tip");
+        assert_eq!(preset.paintop_id, "paintbrush");
+        assert_eq!(preset.version, KppVersion::V5_0);
+        assert_eq!(preset.thumbnail, bytes);
+        assert_eq!(
+            preset.params.keys().collect::<Vec<_>>(),
+            ["OldStyle", "SizeSensor", "Texture/Pattern/Pattern"]
+        );
+        assert_eq!(
+            preset.params["SizeSensor"],
+            ParamValue::Text(r#"<params id="pressure"><curve>0,0;1,1;</curve></params>"#.into())
+        );
+        assert_eq!(
+            preset.params["Texture/Pattern/Pattern"],
+            ParamValue::Bytes(b"hi".to_vec())
+        );
+        assert_eq!(
+            preset.params["OldStyle"],
+            ParamValue::Text("plain & simple".into())
+        );
+        let Some(Tip::File { file_name, md5, .. }) = preset.brush.as_ref().map(|b| &b.tip) else {
+            panic!("file tip");
+        };
+        assert_eq!(
+            (file_name.as_str(), md5.as_deref()),
+            ("ring.png", Some("AB12"))
+        );
+        assert_eq!(
+            preset.resources,
+            [Resource {
+                resource_type: "brushes".into(),
+                name: "ring".into(),
+                file_name: "ring.png".into(),
+                md5: Some("ab12".into()),
+                bytes: vec![0, 1, 2],
+            }]
+        );
+        assert_eq!(preset.embedded_tip(), preset.resources.first());
+    }
+
+    #[test]
+    fn version_2_2_ignores_embedded_resources() {
+        let preset = parse_kpp(&kpp("2.2", LINKED)).unwrap();
+        assert_eq!(preset.version, KppVersion::V2_2);
+        assert!(preset.resources.is_empty());
+        assert_eq!(preset.embedded_tip(), None);
+    }
+
+    #[test]
+    fn a_preset_without_a_tip_reads() {
+        let preset = parse_kpp(&kpp(
+            "2.2",
+            r#"<Preset name="Deform" paintopid="deformbrush"><param name="Deform/action" type="string"><![CDATA[1]]></param><param name="brush_definition"></param></Preset>"#,
+        ))
+        .unwrap();
+        assert_eq!(preset.brush, None);
+        assert_eq!(preset.params.len(), 1);
+    }
+
+    #[test]
+    fn an_auto_tip_reads() {
+        let preset = parse_kpp(&kpp(
+            "2.2",
+            r#"<Preset paintopid="paintbrush"><param name="brush_definition"><![CDATA[<Brush type="auto_brush"><MaskGenerator type="rect" diameter="12"/></Brush>]]></param></Preset>"#,
+        ))
+        .unwrap();
+        let Some(Tip::Auto { generator, .. }) = preset.brush.map(|b| b.tip) else {
+            panic!("auto tip");
+        };
+        assert_eq!(
+            (generator.shape, generator.diameter),
+            (MaskShape::Rectangle, 12.0)
+        );
+        assert_eq!(preset.name, "");
+    }
+
+    #[test]
+    fn embedded_tips_match_by_md5_before_file_name() {
+        let preset = parse_kpp(&kpp(
+            "5.0",
+            r#"<Preset paintopid="paintbrush"><param name="brush_definition"><![CDATA[<Brush type="png_brush" filename="a.png" md5sum="22"/>]]></param><resources>
+<resource type="brushes" filename="a.png" md5sum="11">AA==</resource>
+<resource type="patterns" filename="b.png" md5sum="22">AQ==</resource>
+<resource type="brushes" filename="b.png" md5sum="22">Ag==</resource>
+</resources></Preset>"#,
+        ))
+        .unwrap();
+        assert_eq!(
+            preset.embedded_tip().map(|r| r.bytes.as_slice()),
+            Some(&[2][..])
+        );
+    }
+
+    #[test]
+    fn rejects_bad_presets() {
+        let preset = |xml: &str| parse_kpp(&kpp("5.0", xml));
+        assert!(matches!(
+            parse_kpp(&kpp("5.1", LINKED)),
+            Err(KritaError::Unsupported(_))
+        ));
+        for bad in [
+            "",
+            "<Preset name=\"x\"/>",
+            "<Preset paintopid=\"\"/>",
+            "<Preset paintopid=\"p\"><param name=\"a\">",
+            "<Preset paintopid=\"p\"/><Preset paintopid=\"p\"/>",
+            "<Preset paintopid=\"p\"><param name=\"a\" type=\"bytearray\">not base64!</param></Preset>",
+            "<Preset paintopid=\"p\"><resources><resource>@@@@</resource></resources></Preset>",
+            "<Preset paintopid=\"p\"><param name=\"brush_definition\">&lt;Nope/&gt;</param></Preset>",
+            "<!DOCTYPE p [<!ENTITY e \"boom\">]><Preset paintopid=\"p\">&e;</Preset>",
+        ] {
+            assert!(
+                matches!(preset(bad), Err(KritaError::Malformed(_))),
+                "{bad}"
+            );
+        }
+        let no_text = png(&[(b"tEXt", b"version\x002.2")]);
+        assert!(matches!(parse_kpp(&no_text), Err(KritaError::Malformed(_))));
+    }
+
+    #[test]
+    fn counts_are_capped() {
+        let params = "<param name=\"a\"/>".repeat(MAX_PRESET_PARAMS + 1);
+        let resources = "<resource>AA==</resource>".repeat(MAX_PRESET_RESOURCES + 1);
+        for xml in [
+            format!("<Preset paintopid=\"p\">{params}</Preset>"),
+            format!("<Preset paintopid=\"p\"><resources>{resources}</resources></Preset>"),
+        ] {
+            assert!(matches!(
+                parse_kpp(&kpp("5.0", &xml)),
+                Err(KritaError::TooLarge { .. })
+            ));
+        }
+        let mut one_more = vec![0; MAX_PRESET_FILE_BYTES + 1];
+        one_more[..8].copy_from_slice(b"\x89PNG\r\n\x1a\n");
+        assert!(matches!(
+            parse_kpp(&one_more),
+            Err(KritaError::TooLarge { .. })
+        ));
+    }
+
+    #[test]
+    fn deep_nesting_reads_without_recursion() {
+        let depth = 100_000;
+        let xml = format!(
+            "<Preset paintopid=\"p\"><param name=\"deep\">{}x{}</param></Preset>",
+            "<a>".repeat(depth),
+            "</a>".repeat(depth)
+        );
+        let preset = parse_kpp(&kpp("2.2", &xml)).unwrap();
+        assert_eq!(preset.params["deep"], ParamValue::Text("x".into()));
+    }
+}

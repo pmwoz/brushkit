@@ -2,14 +2,33 @@
 //! resource bundles (`.bundle`) and the GIMP tips Krita uses (`.gbr`,
 //! `.gih`).
 //!
+//! The reader types only what a tip renderer needs: a preset's
+//! `brush_definition` becomes a [`BrushDefinition`], and its embedded
+//! resources become [`Resource`]s. Every other `<param>` of a preset stays in
+//! [`KppPreset::params`] as Krita stores it, so curves, sensors, textures and
+//! masked brushes are left to the consumer. The parser does not depend on the
+//! paintop, so a preset of any paintop reads, with or without a tip.
+//!
+//! A preset's thumbnail is its own field, never its tip: the image of a
+//! `.kpp`, or the `_prev.png` next to a `.myb` in a bundle.
+//!
 //! The rules follow Krita 6.0.1's loaders, which also read Krita 5 files.
 //! Every entry here parses untrusted bytes, so each size, count and dimension
 //! is checked against a limit before anything is allocated from it.
 
+mod brush;
 mod gimp;
+mod kpp;
+mod png_text;
+mod xml;
 
+pub use brush::{BrushDefinition, FileFormat, MaskFalloff, MaskGenerator, MaskShape, Tip};
 pub use gimp::{
     parse_gbr, parse_gih, GimpBrush, GimpHose, GimpPixels, MAX_GIH_CELLS, MAX_GIMP_DIMENSION,
+};
+pub use kpp::{
+    parse_kpp, KppPreset, KppVersion, ParamValue, Resource, MAX_PRESET_FILE_BYTES,
+    MAX_PRESET_PARAMS, MAX_PRESET_RESOURCES, MAX_PRESET_XML_BYTES,
 };
 
 /// Why a Krita file did not read.
@@ -23,8 +42,8 @@ pub enum KritaError {
     TooLarge { what: String, size: u64, limit: u64 },
     /// The bytes do not follow the format. The message says where.
     Malformed(String),
-    /// A version or kind the reader does not support, such as a GIMP brush
-    /// version other than 1 and 2.
+    /// A version or kind the reader does not support, such as a `.kpp`
+    /// version other than `2.2` and `5.0`.
     Unsupported(String),
 }
 
