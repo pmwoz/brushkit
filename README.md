@@ -1,10 +1,10 @@
 # brushkit
 
-Read Photoshop, Procreate and Krita brush files in Rust, and draw the tip
-shapes of Photoshop and Procreate brushes.
+Read Photoshop, Procreate and Krita brush files in Rust, and draw their tip
+shapes.
 
-Give brushkit the bytes of an `.abr`, `.brush` or `.brushset` file and you get
-back every brush's name and a grayscale picture of its tip. That is enough to
+Give brushkit the bytes of an `.abr`, `.brush`, `.brushset` or Krita file and
+you get back every brush's name and a grayscale picture of its tip. That is enough to
 show a brush pack as a grid of thumbnails or to list what a pack contains.
 brushkit only reads. It never writes or converts a brush file.
 
@@ -71,8 +71,13 @@ and run `cargo run -p brushkit --example readme`.
   `brushset.plist`, and the name and tip of each brush. A set without
   `brushset.plist` is read in zip order and has no name.
 - Krita `.kpp` presets, MyPaint `.myb` presets, `.bundle` resource bundles,
-  and GIMP `.gbr` and `.gih` tips. The preview functions do not draw them.
-  See [Reading Krita files](#reading-krita-files).
+  and GIMP `.gbr` and `.gih` tips. A bundle gives its title and the presets
+  its manifest lists, in that order. A preset gives its name, its tip and its
+  thumbnail. brushkit draws auto tips (circle or rectangle, default, soft or
+  Gaussian falloff, ratio, spikes and angle), PNG and GIMP tips, and the
+  circle of a `roundmarker` preset. It does not draw SVG, Photoshop or text
+  tips, and a MyPaint preset or a paintop such as `deformbrush` has no tip
+  shape. See [Reading Krita files](#reading-krita-files).
 
 ## Previews
 
@@ -80,7 +85,15 @@ and run `cargo run -p brushkit --example readme`.
 brush, in file order. Every brush is in the list, including one whose tip
 cannot be drawn. That entry carries the reason instead of a bitmap, so a grid
 of thumbnails has no gaps. The reasons are `NoShapePng`, `UnsupportedTipKind`,
-`Corrupt`, `MissingTip`, `TooLarge` and `OverBudget`.
+`Corrupt`, `MissingTip`, `TooLarge`, `OverBudget` and, for Krita files,
+`NoTipShape`. `MissingTip { id }` names the link that is missing: the
+sampled-data uuid of an `.abr` brush, or the file name of a Krita tip.
+
+Krita files have no function of their own. Call `preview` with
+`Format::Kpp`, `Myb`, `Bundle`, `Gbr` or `Gih`. A bundle gives one entry per
+preset it lists, and the other four give one entry. A Krita preset's entry
+also has a `thumbnail`: the PNG bytes of the picture Krita shows for the
+preset, a stroke and not the tip. Every other entry's `thumbnail` is `None`.
 
 `max_cell` sets the largest side of a preview in pixels, and it must be at
 least 1. A larger tip is scaled down, and a smaller tip keeps its size. Each
@@ -90,7 +103,9 @@ stores one.
 To draw only the first few thumbnails, use `preview_abr_first_available`,
 `preview_brush_first_available` or `preview_brushset_first_available`. They
 return the first `n` drawable tips and stop there. Each entry keeps its index
-from the full list, so the numbers can skip.
+from the full list, so the numbers can skip. For a Krita file, call `preview`
+with `Take::FirstAvailable(n)`. A bundle reads its presets one at a time, so
+it stops reading there too.
 
 To stop a preview part way, for example to show previews under a time limit,
 call `preview` with a `Format`, a `Take` (`All` or `FirstAvailable(n)`) and a
@@ -123,7 +138,9 @@ megabytes, so skip patterns when you only need tips.
 
 ## Reading Krita files
 
-`brushkit::preview::krita` reads every paintop, not only the pixel brush. It
+`preview` draws these files, as [Previews](#previews) describes.
+`brushkit::preview::krita` reads them in full. It reads every paintop, not
+only the pixel brush. It
 types only what a tip renderer needs. A preset's `brush_definition` becomes a
 `BrushDefinition`: an auto tip with its mask, or a file tip with the md5 and
 file name it links. Krita's default fills in any attribute the file leaves
@@ -159,8 +176,9 @@ Every crate builds for `wasm32-unknown-unknown`, because the readers take a
 brushkit expects files from untrusted sources. It checks every size, count
 and dimension it reads against a limit before it allocates memory. A malformed
 file gives an error or an unavailable entry, not a panic. One preview call
-returns at most `MAX_PREVIEW_BYTES` (256 MiB) of bitmaps, and the tips after
-that point come back as `OverBudget`.
+returns at most `MAX_PREVIEW_BYTES` (256 MiB) of bitmaps and thumbnails
+together. The tips after that point come back as `OverBudget`, and the
+thumbnails as `None`.
 
 Eight fuzz targets under `fuzz/` cover the readers. CI replays their seed
 files and fuzzes each target for 30 seconds on every pull request and every

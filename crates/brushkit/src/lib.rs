@@ -1,8 +1,8 @@
 //! One dependency for the brushkit workspace.
 //!
 //! [`abr`] is `brushkit-abr` (read Photoshop `.abr` packs) and [`preview`] is
-//! `brushkit-preview` (tip bitmaps for `.abr`, `.brush` and `.brushset`, and
-//! the Krita reader [`preview::krita`]). The two crates keep their own
+//! `brushkit-preview` (tip bitmaps for `.abr`, `.brush`, `.brushset` and Krita
+//! files, and the Krita reader [`preview::krita`]). The two crates keep their own
 //! namespaces here because both export bitmap types.
 //!
 //! Features forward to the underlying crates: `text` (default) enables the
