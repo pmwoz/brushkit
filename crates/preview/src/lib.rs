@@ -18,6 +18,7 @@
 //! Every function here is pure over `&[u8]`: no filesystem, no threads, so the
 //! crate builds for `wasm32-unknown-unknown`.
 
+pub mod krita;
 pub mod procreate;
 
 mod bitmap;
