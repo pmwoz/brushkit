@@ -153,6 +153,8 @@ out. Every other preset param stays a string by name, or bytes for a
 | `parse_myb` | A MyPaint `.myb`: its settings and input curves |
 | `parse_gbr`, `parse_gih` | A GIMP tip, or an image hose of tips |
 | `Bundle::open` | A `.bundle`: its manifest and `meta.xml`, without reading the presets |
+| `parse_brush_definition` | A `brush_definition` param, such as a masked brush's `MaskingBrush/Preset/brush_definition` |
+| `draw_tip` | A parsed preset's tip, drawn. A file tip is looked up in an optional `Bundle` |
 
 A preset's thumbnail is its own field and never its tip: a `.kpp` is a PNG
 whose image is the thumbnail, and a `.myb` in a bundle has a `_prev.png`.

@@ -1,7 +1,7 @@
 //! Krita presets, `.kpp`: a PNG whose image is the thumbnail and whose text
 //! chunks carry the preset.
 
-use super::brush::{self, BrushDefinition, Tip};
+use super::brush::{parse_brush_definition, BrushDefinition, Tip};
 use super::xml::{self, attributes, Text};
 use super::{malformed, png_text, too_large, KritaError};
 use base64::alphabet::STANDARD;
@@ -283,7 +283,7 @@ fn parse_preset(xml: &str, version: KppVersion) -> Result<Parts, KritaError> {
             match element {
                 Open::Param { name, .. } if name == "brush_definition" => {
                     brush = (!text.trim().is_empty())
-                        .then(|| brush::parse(&text))
+                        .then(|| parse_brush_definition(&text))
                         .transpose()?;
                 }
                 Open::Param { name, bytes } => {

@@ -6,8 +6,13 @@
 //! `brush_definition` becomes a [`BrushDefinition`], and its embedded
 //! resources become [`Resource`]s. Every other `<param>` of a preset stays in
 //! [`KppPreset::params`] as Krita stores it, so curves, sensors, textures and
-//! masked brushes are left to the consumer. The parser does not depend on the
-//! paintop, so a preset of any paintop reads, with or without a tip.
+//! the settings of a masked brush are left to the consumer. The parser does
+//! not depend on the paintop, so a preset of any paintop reads, with or
+//! without a tip.
+//!
+//! [`draw_tip`] draws one preset's tip, a masked brush's included:
+//! [`parse_brush_definition`] reads a `brush_definition` param such as
+//! `MaskingBrush/Preset/brush_definition`.
 //!
 //! A preset's thumbnail is its own field, never its tip: the image of a
 //! `.kpp`, or the `_prev.png` next to a `.myb` in a bundle.
@@ -54,7 +59,9 @@ mod xml;
 
 pub(crate) use preview::{preview_bundle, preview_gbr, preview_gih, preview_kpp, preview_myb};
 
-pub use brush::{BrushDefinition, FileFormat, MaskFalloff, MaskGenerator, MaskShape, Tip};
+pub use brush::{
+    parse_brush_definition, BrushDefinition, FileFormat, MaskFalloff, MaskGenerator, MaskShape, Tip,
+};
 pub use bundle::{
     Bundle, BundleMeta, BundleResource, Preset, TipSource, MAX_MANIFEST_BYTES, MAX_META_BYTES,
 };
@@ -69,6 +76,7 @@ pub use mypaint::{
     parse_myb, MyPaintPreset, MyPaintSetting, MAX_MYB_BYTES, MAX_MYPAINT_INPUTS,
     MAX_MYPAINT_POINTS, MAX_MYPAINT_SETTINGS,
 };
+pub use preview::draw_tip;
 
 /// Why a Krita file did not read.
 ///
