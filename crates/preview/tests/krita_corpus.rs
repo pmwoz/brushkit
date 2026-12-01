@@ -475,10 +475,9 @@ fn loose_krita_files_preview_as_one_entry() {
     );
 }
 
-/// The masked brushes of the bundles Krita 5.3.1 ships: each tip, parsed from
-/// its `MaskingBrush/Preset/brush_definition`, draws through `draw_tip` with
-/// the bundle to find a file tip. A file tip that only Krita ships is
-/// missing.
+/// Two masked file tips of `RGBA_brushes.bundle` are carried only by
+/// `Krita_4_Default_Resources.bundle`, and `draw_tip` looks in one bundle, so
+/// they are missing.
 #[test]
 fn masked_brush_tips_of_krita_5_3_1_bundles_draw() {
     let Some(root) = corpus() else {

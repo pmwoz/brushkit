@@ -3,7 +3,7 @@
 //! the attribute is absent, so a missing attribute reads as Krita reads it.
 
 use super::xml::{self, attributes};
-use super::{malformed, KritaError};
+use super::{malformed, too_large, KritaError, MAX_PRESET_XML_BYTES};
 use quick_xml::events::Event;
 use quick_xml::Reader;
 use std::collections::BTreeMap;
@@ -114,8 +114,12 @@ const WHAT: &str = "brush_definition";
 
 /// Parses a `brush_definition` value, such as a preset's own or the
 /// `MaskingBrush/Preset/brush_definition` param of its masked brush. Its root
-/// must be `<Brush>`, the element Krita looks for.
+/// must be `<Brush>`, the element Krita looks for. A `text` over
+/// [`MAX_PRESET_XML_BYTES`] is [`KritaError::TooLarge`].
 pub fn parse_brush_definition(text: &str) -> Result<BrushDefinition, KritaError> {
+    if text.len() > MAX_PRESET_XML_BYTES {
+        return Err(too_large(WHAT, text.len(), MAX_PRESET_XML_BYTES));
+    }
     let mut reader = Reader::from_str(text);
     let mut depth = 0usize;
     let mut brush = None;
@@ -387,5 +391,10 @@ mod tests {
                 "{bad}"
             );
         }
+        let long = format!("<Brush a=\"{}\"/>", "x".repeat(MAX_PRESET_XML_BYTES));
+        assert!(matches!(
+            parse_brush_definition(&long),
+            Err(KritaError::TooLarge { .. })
+        ));
     }
 }

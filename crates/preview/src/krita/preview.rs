@@ -113,8 +113,6 @@ enum Found<'p> {
     Unreadable(String),
 }
 
-/// A preset's file tip among the resources it embeds, as a `.kpp` read on its
-/// own carries it.
 fn embedded_tip(preset: &KppPreset) -> Found<'_> {
     match preset.embedded_tip() {
         Some(tip) => Found::File(
@@ -125,7 +123,6 @@ fn embedded_tip(preset: &KppPreset) -> Found<'_> {
     }
 }
 
-/// A preset's file tip as [`Bundle::resolve_tip`] finds it.
 fn bundled_tip<'p>(bundle: &mut Bundle, preset: &'p KppPreset) -> Found<'p> {
     match bundle.resolve_tip(preset) {
         Ok(Some(TipSource::Embedded(tip))) => Found::File(
@@ -217,8 +214,8 @@ fn preset_shape<'p>(preset: &'p KppPreset, find: impl FnOnce() -> Found<'p>) -> 
 ///
 /// To draw a masked brush's tip, parse its
 /// `MaskingBrush/Preset/brush_definition` param with
-/// [`super::parse_brush_definition`] and draw a copy of the preset whose
-/// `brush` is that definition.
+/// [`parse_brush_definition`](super::parse_brush_definition) and draw a copy
+/// of the preset whose `brush` is that definition.
 ///
 /// It differs from [`crate::preview`] in three ways:
 ///

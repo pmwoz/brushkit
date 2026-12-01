@@ -1,7 +1,3 @@
-//! Tips drawn with `krita::draw_tip` from presets built by hand: an auto tip
-//! unturned, a file tip embedded or bundled, a masked brush's tip, and no
-//! file-wide budget.
-
 mod common;
 
 use base64::Engine;
@@ -38,7 +34,6 @@ fn drawn(tip: TipPreview) -> GrayscaleBitmap {
     }
 }
 
-/// A bundle whose manifest lists `listed`, `(media type, path, bytes)`.
 fn bundle(listed: &[(&str, &str, &[u8])]) -> Vec<u8> {
     let entries: String = listed
         .iter()
@@ -102,13 +97,13 @@ fn a_turned_auto_tip_draws_unturned_and_preview_still_turns_it() {
         &mut || true,
     )
     .unwrap();
-    // The box of a 20x10 mask turned by 0.5 radians.
-    assert_eq!(
-        set.entries[0].source_dimensions,
-        SourceDimensions::new(23, 19)
-    );
+    let turned_20x10_box = SourceDimensions::new(23, 19);
+    assert_eq!(set.entries[0].source_dimensions, turned_20x10_box);
     let turned = drawn(set.entries[0].tip.clone());
-    assert_eq!((turned.width, turned.height), (23, 19));
+    assert_eq!(
+        SourceDimensions::new(turned.width, turned.height),
+        turned_20x10_box
+    );
 }
 
 #[test]
@@ -164,8 +159,6 @@ fn a_masked_brush_tip_draws_from_its_param() {
 
 #[test]
 fn tips_drawn_past_the_preview_budget_stay_available() {
-    // A tip keeps its size at `max_cell = SIDE`, so each holds `SIDE * SIDE`
-    // bytes and a few hundred reach the budget.
     const SIDE: u32 = 1024;
     let mut png = std::io::Cursor::new(Vec::new());
     DynamicImage::from(GrayImage::from_pixel(SIDE, SIDE, Luma([200])))
@@ -179,10 +172,13 @@ fn tips_drawn_past_the_preview_budget_stay_available() {
     let mut bundle = Bundle::open(&bytes).unwrap();
     let preset = read_kpp(&mut bundle, "paintoppresets/P.kpp");
     let mut held = 0;
-    for _ in 0..=MAX_PREVIEW_BYTES / (SIDE * SIDE) as usize {
+    while held <= MAX_PREVIEW_BYTES {
         held += drawn(draw_tip(&preset, Some(&mut bundle), SIDE).0)
             .data
             .len();
     }
-    assert!(held > MAX_PREVIEW_BYTES);
+    assert!(matches!(
+        draw_tip(&preset, Some(&mut bundle), SIDE).0,
+        TipPreview::Available(_)
+    ));
 }
