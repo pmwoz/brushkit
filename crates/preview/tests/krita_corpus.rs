@@ -2,8 +2,8 @@
 //! unset. The Krita 5.3.1 bundles are found under `krita/`.
 
 use brushkit_preview::krita::{
-    parse_gbr, parse_gih, parse_kpp, parse_myb, Bundle, FileFormat, KppPreset, Preset, Tip,
-    TipSource,
+    draw_tip, parse_brush_definition, parse_gbr, parse_gih, parse_kpp, parse_myb, Bundle,
+    FileFormat, KppPreset, ParamValue, Preset, Tip, TipSource,
 };
 use brushkit_preview::procreate::Zip;
 use brushkit_preview::{
@@ -471,6 +471,70 @@ fn loose_krita_files_preview_as_one_entry() {
             ("kpp", "no tip shape", 7),
             ("kpp", "svg", 1),
             ("myb", "no tip shape", 7),
+        ])
+    );
+}
+
+/// Two masked file tips of `RGBA_brushes.bundle` are carried only by
+/// `Krita_4_Default_Resources.bundle`, and `draw_tip` looks in one bundle, so
+/// they are missing.
+#[test]
+fn masked_brush_tips_of_krita_5_3_1_bundles_draw() {
+    let Some(root) = corpus() else {
+        println!("skip: BRUSHKIT_CORPUS_DIR unset");
+        return;
+    };
+    let directory = root.join("krita/krita-5.3.1-shipped/bundles");
+    if !directory.is_dir() {
+        println!("skip: no {}", directory.display());
+        return;
+    }
+    let mut bundles = Vec::new();
+    files(&directory, &mut bundles);
+    bundles.retain(|path| extension(&path.to_string_lossy()) == "bundle");
+    let mut counts: BTreeMap<(&str, &str), usize> = BTreeMap::new();
+    for path in &bundles {
+        let bytes = std::fs::read(path).expect("bundle is readable");
+        let mut bundle = Bundle::open(&bytes).expect("bundle opens");
+        let listed: Vec<String> = bundle.presets().map(|r| r.path.clone()).collect();
+        for member in listed {
+            let Preset::Kpp(preset) = bundle.read_preset(&member).expect("preset reads") else {
+                continue;
+            };
+            let enabled = ParamValue::Text("true".into());
+            if preset.params.get("MaskingBrush/Enabled") != Some(&enabled) {
+                continue;
+            }
+            let Some(ParamValue::Text(text)) =
+                preset.params.get("MaskingBrush/Preset/brush_definition")
+            else {
+                panic!("{member} has no masked brush_definition");
+            };
+            let brush = parse_brush_definition(text).unwrap_or_else(|e| panic!("{member}: {e}"));
+            let kind = match &brush.tip {
+                Tip::Auto { .. } => "auto",
+                Tip::File { .. } => "file",
+                tip => panic!("{member}: {tip:?}"),
+            };
+            let masked = KppPreset {
+                brush: Some(brush),
+                ..preset
+            };
+            let outcome = match draw_tip(&masked, Some(&mut bundle), 64) {
+                (TipPreview::Available(_), Some(_)) => "drawn",
+                (TipPreview::Unavailable(UnavailableReason::MissingTip { .. }), None) => "missing",
+                (tip, source) => panic!("{member}: {tip:?} {source:?}"),
+            };
+            *counts.entry((kind, outcome)).or_default() += 1;
+        }
+    }
+    println!("masked tips: {counts:?}");
+    assert_eq!(
+        counts,
+        tally(&[
+            ("auto", "drawn", 4),
+            ("file", "drawn", 3),
+            ("file", "missing", 2)
         ])
     );
 }

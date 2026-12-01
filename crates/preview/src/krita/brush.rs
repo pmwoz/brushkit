@@ -3,7 +3,7 @@
 //! the attribute is absent, so a missing attribute reads as Krita reads it.
 
 use super::xml::{self, attributes};
-use super::{malformed, KritaError};
+use super::{malformed, too_large, KritaError, MAX_PRESET_XML_BYTES};
 use quick_xml::events::Event;
 use quick_xml::Reader;
 use std::collections::BTreeMap;
@@ -112,10 +112,15 @@ pub enum MaskFalloff {
 
 const WHAT: &str = "brush_definition";
 
-/// Parses a `brush_definition` value. Its root must be `<Brush>`, the element
-/// Krita looks for.
-pub(super) fn parse(value: &str) -> Result<BrushDefinition, KritaError> {
-    let mut reader = Reader::from_str(value);
+/// Parses a `brush_definition` value, such as a preset's own or the
+/// `MaskingBrush/Preset/brush_definition` param of its masked brush. Its root
+/// must be `<Brush>`, the element Krita looks for. A `text` over
+/// [`MAX_PRESET_XML_BYTES`] is [`KritaError::TooLarge`].
+pub fn parse_brush_definition(text: &str) -> Result<BrushDefinition, KritaError> {
+    if text.len() > MAX_PRESET_XML_BYTES {
+        return Err(too_large(WHAT, text.len(), MAX_PRESET_XML_BYTES));
+    }
+    let mut reader = Reader::from_str(text);
     let mut depth = 0usize;
     let mut brush = None;
     let mut generator = None;
@@ -268,7 +273,7 @@ mod tests {
 
     #[test]
     fn reads_an_auto_tip_and_its_mask() {
-        let brush = parse(
+        let brush = parse_brush_definition(
             r#"<!DOCTYPE Brush><Brush type="auto_brush" spacing="0.1" angle="0.5" useAutoSpacing="1" autoSpacingCoeff="0.8" randomness="0" density="1" BrushVersion="2"><MaskGenerator diameter="40" ratio="0,5" hfade="0.2" vfade="0.3" spikes="4" type="rect" id="soft" antialiasEdges="1" softness_curve="0,1;1,0;" extra="x"/></Brush>"#,
         )
         .unwrap();
@@ -307,7 +312,9 @@ mod tests {
             spacing,
             auto_spacing,
             ..
-        } = parse(r#"<Brush type="auto_brush"/>"#).unwrap().tip
+        } = parse_brush_definition(r#"<Brush type="auto_brush"/>"#)
+            .unwrap()
+            .tip
         else {
             panic!("auto tip");
         };
@@ -315,7 +322,9 @@ mod tests {
         assert_eq!(generator.shape, MaskShape::Circle);
         assert_eq!(generator.falloff, MaskFalloff::Default);
         assert_eq!((generator.diameter, generator.spikes), (1.0, 2));
-        let file = parse(r#"<Brush type="png_brush" filename="a.png" md5sum=""/>"#).unwrap();
+        let file =
+            parse_brush_definition(r#"<Brush type="png_brush" filename="a.png" md5sum=""/>"#)
+                .unwrap();
         assert_eq!(
             file.tip,
             Tip::File {
@@ -334,7 +343,7 @@ mod tests {
     fn mask_ids_and_legacy_radius_read_as_in_krita() {
         let generator = |attrs: &str| {
             let xml = format!(r#"<Brush type="auto_brush"><MaskGenerator {attrs}/></Brush>"#);
-            match parse(&xml).unwrap().tip {
+            match parse_brush_definition(&xml).unwrap().tip {
                 Tip::Auto { generator, .. } => generator,
                 tip => panic!("{tip:?}"),
             }
@@ -347,7 +356,7 @@ mod tests {
 
     #[test]
     fn file_tips_keep_their_link_and_scale() {
-        let brush = parse(r#"<Brush type="gbr_brush" filename="x.gih" md5sum="ab" scale="0.5" BrushVersion="2" ColorAsMask="1"/>"#).unwrap();
+        let brush = parse_brush_definition(r#"<Brush type="gbr_brush" filename="x.gih" md5sum="ab" scale="0.5" BrushVersion="2" ColorAsMask="1"/>"#).unwrap();
         let Tip::File {
             format, md5, scale, ..
         } = &brush.tip
@@ -359,7 +368,7 @@ mod tests {
             (&FileFormat::Gbr, Some("ab"), 0.5)
         );
         assert_eq!(brush.attributes["ColorAsMask"], "1");
-        let other = parse(r#"<Brush type="new_brush" spacing="3"/>"#).unwrap();
+        let other = parse_brush_definition(r#"<Brush type="new_brush" spacing="3"/>"#).unwrap();
         assert_eq!(other.tip, Tip::Other("new_brush".into()));
         assert_eq!(other.attributes["spacing"], "3");
     }
@@ -377,7 +386,15 @@ mod tests {
             "<Brush a=\"1\" a=\"2\"/>",
             "<Brush>&bogus;</Brush>",
         ] {
-            assert!(matches!(parse(bad), Err(KritaError::Malformed(_))), "{bad}");
+            assert!(
+                matches!(parse_brush_definition(bad), Err(KritaError::Malformed(_))),
+                "{bad}"
+            );
         }
+        let long = format!("<Brush a=\"{}\"/>", "x".repeat(MAX_PRESET_XML_BYTES));
+        assert!(matches!(
+            parse_brush_definition(&long),
+            Err(KritaError::TooLarge { .. })
+        ));
     }
 }

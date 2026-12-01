@@ -113,6 +113,30 @@ enum Found<'p> {
     Unreadable(String),
 }
 
+fn embedded_tip(preset: &KppPreset) -> Found<'_> {
+    match preset.embedded_tip() {
+        Some(tip) => Found::File(
+            Cow::Borrowed(tip.file_name.as_str()),
+            Cow::Borrowed(&tip.bytes),
+        ),
+        None => Found::Missing,
+    }
+}
+
+fn bundled_tip<'p>(bundle: &mut Bundle, preset: &'p KppPreset) -> Found<'p> {
+    match bundle.resolve_tip(preset) {
+        Ok(Some(TipSource::Embedded(tip))) => Found::File(
+            Cow::Borrowed(tip.file_name.as_str()),
+            Cow::Borrowed(&tip.bytes),
+        ),
+        Ok(Some(TipSource::Bundled { path, bytes })) => {
+            Found::File(Cow::Owned(path), Cow::Owned(bytes))
+        }
+        Ok(Some(TipSource::Missing) | None) => Found::Missing,
+        Err(e) => Found::Unreadable(e.to_string()),
+    }
+}
+
 /// The shape of a preset's tip. `find` looks up a file tip: in the preset's
 /// embedded resources for a `.kpp` read on its own, as
 /// [`Bundle::resolve_tip`] does in a bundle.
@@ -181,6 +205,43 @@ fn preset_shape<'p>(preset: &'p KppPreset, find: impl FnOnce() -> Found<'p>) -> 
         Ok(brush) => Shape::Gimp(brush),
         Err(e) => Shape::Unavailable(UnavailableReason::Corrupt(format!("{name}: {e}"))),
     }
+}
+
+/// Draws the tip of `preset` as [`crate::preview`] draws a preset's tip, and
+/// gives the tip's size before scaling. A file tip is looked up in
+/// `bundle` as [`Bundle::resolve_tip`] looks it up, or with no bundle among
+/// the resources the preset embeds.
+///
+/// To draw a masked brush's tip, parse its
+/// `MaskingBrush/Preset/brush_definition` param with
+/// [`parse_brush_definition`](super::parse_brush_definition) and draw a copy
+/// of the preset whose `brush` is that definition.
+///
+/// It differs from [`crate::preview`] in three ways:
+///
+/// - An auto tip is drawn unturned, at its mask's own width and height. Its
+///   angle stays in [`Tip::Auto`].
+/// - No tip counts toward [`crate::MAX_PREVIEW_BYTES`], so the caller owns the
+///   budget of a whole file. The limits of one tip still hold.
+/// - A `max_cell` of 0 draws as 1.
+pub fn draw_tip(
+    preset: &KppPreset,
+    bundle: Option<&mut Bundle<'_>>,
+    max_cell: u32,
+) -> (TipPreview, Option<SourceDimensions>) {
+    let shape = match bundle {
+        Some(bundle) => preset_shape(preset, || bundled_tip(bundle, preset)),
+        None => preset_shape(preset, || embedded_tip(preset)),
+    };
+    let shape = match shape {
+        Shape::Auto { generator, .. } => Shape::Auto {
+            generator,
+            angle: 0.0,
+        },
+        shape => shape,
+    };
+    let source_dimensions = shape.source_dimensions();
+    (shape.draw(max_cell.max(1)), source_dimensions)
 }
 
 /// A round marker paints a hard circle with antialiased edges, of the
@@ -270,13 +331,7 @@ pub(crate) fn preview_kpp(
     let mut budget = Budget::new(budget_bytes);
     Ok(single(take, keep_going, || {
         let thumbnail = std::mem::take(&mut preset.thumbnail);
-        let shape = preset_shape(&preset, || match preset.embedded_tip() {
-            Some(tip) => Found::File(
-                Cow::Borrowed(tip.file_name.as_str()),
-                Cow::Borrowed(&tip.bytes),
-            ),
-            None => Found::Missing,
-        });
+        let shape = preset_shape(&preset, || embedded_tip(&preset));
         let name = display_name(&preset.name);
         entry(0, name, shape, Some(thumbnail), max_cell, &mut budget)
     }))
@@ -381,17 +436,7 @@ fn bundle_entry(
     match bundle.read_preset(path) {
         Ok(Preset::Kpp(mut preset)) => {
             let thumbnail = std::mem::take(&mut preset.thumbnail);
-            let shape = preset_shape(&preset, || match bundle.resolve_tip(&preset) {
-                Ok(Some(TipSource::Embedded(tip))) => Found::File(
-                    Cow::Borrowed(tip.file_name.as_str()),
-                    Cow::Borrowed(&tip.bytes),
-                ),
-                Ok(Some(TipSource::Bundled { path, bytes })) => {
-                    Found::File(Cow::Owned(path), Cow::Owned(bytes))
-                }
-                Ok(Some(TipSource::Missing) | None) => Found::Missing,
-                Err(e) => Found::Unreadable(e.to_string()),
-            });
+            let shape = preset_shape(&preset, || bundled_tip(bundle, &preset));
             let name = display_name(&preset.name);
             entry(index, name, shape, Some(thumbnail), max_cell, budget)
         }
