@@ -472,6 +472,27 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn a_bytearray_brush_definition_is_decoded_before_it_is_read() {
+        let brush = |value: &str| {
+            let xml = format!(
+                r#"<Preset paintopid="paintbrush"><param name="brush_definition" type="bytearray">{value}</param></Preset>"#
+            );
+            parse_kpp(&kpp("2.2", &xml)).unwrap().brush
+        };
+        let encoded = base64::engine::general_purpose::STANDARD.encode(
+            r#"<Brush type="auto_brush"><MaskGenerator type="rect" diameter="12"/></Brush>"#,
+        );
+        let Some(Tip::Auto { generator, .. }) = brush(&encoded).map(|b| b.tip) else {
+            panic!("auto tip");
+        };
+        assert_eq!(
+            (generator.shape, generator.diameter),
+            (MaskShape::Rectangle, 12.0)
+        );
+        assert_eq!(brush("!!!!"), None);
+    }
+
+    #[test]
     fn embedded_tips_match_by_md5_before_file_name() {
         let preset = parse_kpp(&kpp(
             "5.0",
