@@ -41,7 +41,8 @@ pub struct KppPreset {
     /// When a name repeats, the last one wins, as in Krita.
     pub params: BTreeMap<String, ParamValue>,
     /// The `brush_definition` param, `None` when the preset has none or it is
-    /// empty, as for paintops that draw without a tip.
+    /// empty, as for paintops that draw without a tip. A `bytearray` one is
+    /// decoded from base64 and read as text as Krita 5 reads it.
     pub brush: Option<BrushDefinition>,
     /// The `<resources>` the preset embeds, in file order. Krita reads them
     /// only at version `5.0`, so at `2.2` this is empty.
@@ -281,7 +282,11 @@ fn parse_preset(xml: &str, version: KppVersion) -> Result<Parts, KritaError> {
             let (element, _, text) = open.take().expect("checked above");
             let text = text.finish();
             match element {
-                Open::Param { name, .. } if name == "brush_definition" => {
+                Open::Param { name, bytes } if name == "brush_definition" => {
+                    let text = match bytes {
+                        true => qt_utf8(&qt_base64(&text))?,
+                        false => text,
+                    };
                     brush = (!text.trim().is_empty())
                         .then(|| parse_brush_definition(&text))
                         .transpose()?;
@@ -319,6 +324,29 @@ fn parse_preset(xml: &str, version: KppVersion) -> Result<Parts, KritaError> {
         brush,
         resources,
     })
+}
+
+/// Reads bytes as text as Qt 5's `QVariant::toString` does for a
+/// `QByteArray`, which Krita uses for a `bytearray` `brush_definition`: the
+/// text ends at the first NUL, a leading BOM is dropped, and each byte where
+/// UTF-8 decoding fails becomes U+FFFD.
+fn qt_utf8(bytes: &[u8]) -> Result<String, KritaError> {
+    const REPLACEMENT: char = char::REPLACEMENT_CHARACTER;
+    let bytes = bytes.split(|&b| b == 0).next().unwrap_or_default();
+    let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
+    let len: usize = bytes
+        .utf8_chunks()
+        .map(|chunk| chunk.valid().len() + chunk.invalid().len() * REPLACEMENT.len_utf8())
+        .sum();
+    if len > MAX_PRESET_XML_BYTES {
+        return Err(too_large("brush_definition", len, MAX_PRESET_XML_BYTES));
+    }
+    let mut text = String::with_capacity(len);
+    for chunk in bytes.utf8_chunks() {
+        text.push_str(chunk.valid());
+        text.extend(std::iter::repeat_n(REPLACEMENT, chunk.invalid().len()));
+    }
+    Ok(text)
 }
 
 /// Decodes base64 as Qt's `QByteArray::fromBase64` does in its default mode,
@@ -490,6 +518,36 @@ pub(super) mod tests {
             (MaskShape::Rectangle, 12.0)
         );
         assert_eq!(brush("!!!!"), None);
+    }
+
+    #[test]
+    fn a_decoded_brush_definition_reads_as_qt_5_text() {
+        let file_name = |decoded: &[u8]| {
+            let value = base64::engine::general_purpose::STANDARD.encode(decoded);
+            let xml = format!(
+                r#"<Preset paintopid="paintbrush"><param name="brush_definition" type="bytearray">{value}</param></Preset>"#
+            );
+            match parse_kpp(&kpp("2.2", &xml)).unwrap().brush.map(|b| b.tip) {
+                Some(Tip::File { file_name, .. }) => Some(file_name),
+                None => None,
+                Some(other) => panic!("{other:?}"),
+            }
+        };
+        let tip = br#"<Brush type="png_brush" filename="tip.png"/>"#.as_slice();
+        let tip_png = Some("tip.png".to_string());
+        assert_eq!(file_name(&[tip, b"\0<x"].concat()), tip_png);
+        assert_eq!(file_name(&[b"\0", tip].concat()), None);
+        assert_eq!(file_name(b"\xef\xbb\xbf"), None);
+        assert_eq!(file_name(&[b"\xef\xbb\xbf", tip].concat()), tip_png);
+        for (name, read) in [
+            (&b"A\xe2\x82.png"[..], "A\u{fffd}\u{fffd}.png"),
+            (b"A\xf0\x9f\x98.png", "A\u{fffd}\u{fffd}\u{fffd}.png"),
+            (b"A\xed\xa0\x80.png", "A\u{fffd}\u{fffd}\u{fffd}.png"),
+            ("Ä€😀.png".as_bytes(), "Ä€😀.png"),
+        ] {
+            let brush = [br#"<Brush type="png_brush" filename=""#, name, b"\"/>"].concat();
+            assert_eq!(file_name(&brush).as_deref(), Some(read), "{name:?}");
+        }
     }
 
     #[test]
