@@ -288,7 +288,7 @@ fn parse_preset(xml: &str, version: KppVersion) -> Result<Parts, KritaError> {
                 }
                 Open::Param { name, bytes } => {
                     let value = match bytes {
-                        true => ParamValue::Bytes(base64(&text, &name)?),
+                        true => ParamValue::Bytes(qt_base64(&text)),
                         false => ParamValue::Text(text),
                     };
                     params.insert(name, value);
@@ -319,6 +319,32 @@ fn parse_preset(xml: &str, version: KppVersion) -> Result<Parts, KritaError> {
         brush,
         resources,
     })
+}
+
+/// Decodes base64 as Qt's `QByteArray::fromBase64` does in its default mode,
+/// which Krita uses for a `bytearray` param: every byte outside the alphabet,
+/// `=` included, is skipped.
+fn qt_base64(text: &str) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    let (mut buffer, mut bits) = (0u32, 0u32);
+    for digit in text.bytes() {
+        let value = match digit {
+            b'A'..=b'Z' => digit - b'A',
+            b'a'..=b'z' => digit - b'a' + 26,
+            b'0'..=b'9' => digit - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => continue,
+        };
+        buffer = buffer << 6 | u32::from(value);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            bytes.push((buffer >> bits) as u8);
+            buffer &= (1 << bits) - 1;
+        }
+    }
+    bytes
 }
 
 /// Decodes base64 as Qt's lenient decoder does for well-formed input: ASCII
@@ -463,6 +489,46 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn bytearray_params_decode_as_qt_does() {
+        let decode = |value: &str| {
+            let xml = format!(
+                "<Preset paintopid=\"p\"><param name=\"a\" type=\"bytearray\">{value}</param></Preset>"
+            );
+            match parse_kpp(&kpp("5.0", &xml)).unwrap().params.remove("a") {
+                Some(ParamValue::Bytes(bytes)) => bytes,
+                other => panic!("{value:?} read as {other:?}"),
+            }
+        };
+        let standard = |text: &str| {
+            base64::engine::general_purpose::STANDARD
+                .decode(text)
+                .unwrap()
+        };
+        for well_formed in ["", "aGk=", "aGVsbG8gd29ybGQ=", "AAEC/+8="] {
+            assert_eq!(
+                decode(well_formed),
+                standard(well_formed),
+                "{well_formed:?}"
+            );
+        }
+        assert_eq!(decode("not base64!"), standard("notbase6"));
+        for (text, bytes) in [
+            ("aGk", &b"hi"[..]),
+            (" aG\r\n\tk= ", b"hi"),
+            ("aG=k", b"hi"),
+            ("a!G*k.", b"hi"),
+            ("aGk=\u{e9}", b"hi"),
+            ("aGkxZ", b"hi1"),
+            ("aGkx=Z==", b"hi1"),
+            ("Z", b""),
+            ("!!!", b""),
+            ("====", b""),
+        ] {
+            assert_eq!(decode(text), bytes, "{text:?}");
+        }
+    }
+
+    #[test]
     fn rejects_bad_presets() {
         let preset = |xml: &str| parse_kpp(&kpp("5.0", xml));
         assert!(matches!(
@@ -475,7 +541,6 @@ pub(super) mod tests {
             "<Preset paintopid=\"\"/>",
             "<Preset paintopid=\"p\"><param name=\"a\">",
             "<Preset paintopid=\"p\"/><Preset paintopid=\"p\"/>",
-            "<Preset paintopid=\"p\"><param name=\"a\" type=\"bytearray\">not base64!</param></Preset>",
             "<Preset paintopid=\"p\"><resources><resource>@@@@</resource></resources></Preset>",
             "<Preset paintopid=\"p\"><param name=\"brush_definition\">&lt;Nope/&gt;</param></Preset>",
             "<!DOCTYPE p [<!ENTITY e \"boom\">]><Preset paintopid=\"p\">&e;</Preset>",
