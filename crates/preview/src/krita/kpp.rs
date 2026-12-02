@@ -288,7 +288,7 @@ fn parse_preset(xml: &str, version: KppVersion) -> Result<Parts, KritaError> {
                 }
                 Open::Param { name, bytes } => {
                     let value = match bytes {
-                        true => ParamValue::Bytes(base64(&text, &name)?),
+                        true => ParamValue::Bytes(qt_base64(&text)),
                         false => ParamValue::Text(text),
                     };
                     params.insert(name, value);
@@ -319,6 +319,32 @@ fn parse_preset(xml: &str, version: KppVersion) -> Result<Parts, KritaError> {
         brush,
         resources,
     })
+}
+
+/// Decodes base64 as Qt's `QByteArray::fromBase64` does in its default mode,
+/// which Krita uses for a `bytearray` param: every byte outside the alphabet,
+/// `=` included, is skipped.
+fn qt_base64(text: &str) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    let (mut buffer, mut bits) = (0u32, 0u32);
+    for digit in text.bytes() {
+        let value = match digit {
+            b'A'..=b'Z' => digit - b'A',
+            b'a'..=b'z' => digit - b'a' + 26,
+            b'0'..=b'9' => digit - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => continue,
+        };
+        buffer = buffer << 6 | u32::from(value);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            bytes.push((buffer >> bits) as u8);
+            buffer &= (1 << bits) - 1;
+        }
+    }
+    bytes
 }
 
 /// Decodes base64 as Qt's lenient decoder does for well-formed input: ASCII
