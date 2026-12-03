@@ -16,8 +16,8 @@ use crate::{
 };
 use std::borrow::Cow;
 
-/// The diameter of a `roundmarker` preset without a `diameter` param that
-/// reads as a number, Krita's default.
+/// The diameter of a `roundmarker` preset without a `diameter` param,
+/// Krita's default.
 const ROUND_MARKER_DIAMETER: f64 = 30.0;
 
 /// What an entry's tip is, found without drawing it.
@@ -245,16 +245,28 @@ pub fn draw_tip(
 }
 
 /// A round marker paints a hard circle with antialiased edges, of the
-/// preset's `diameter`.
+/// preset's `diameter`. Krita reads it with Qt's `QVariant::toDouble`, which
+/// gives 0 for a value that is not a number, so it draws nothing. A value Qt
+/// reads as infinite or NaN draws nothing here too.
 fn round_marker(preset: &KppPreset) -> MaskGenerator {
+    let number = |text: &str| {
+        text.parse()
+            .ok()
+            .filter(|d: &f64| d.is_finite())
+            .unwrap_or(0.0)
+    };
     let diameter = match preset.params.get("diameter") {
-        Some(ParamValue::Text(text)) => text.trim().parse().ok().filter(|d: &f64| d.is_finite()),
-        _ => None,
+        None => ROUND_MARKER_DIAMETER,
+        Some(ParamValue::Text(text)) => number(text.trim()),
+        // `QByteArray::toDouble` trims only ASCII whitespace.
+        Some(ParamValue::Bytes(bytes)) => std::str::from_utf8(bytes).map_or(0.0, |text| {
+            number(text.trim_matches(|c| matches!(c, ' ' | '\t'..='\r')))
+        }),
     };
     MaskGenerator {
         shape: MaskShape::Circle,
         falloff: MaskFalloff::Default,
-        diameter: diameter.unwrap_or(ROUND_MARKER_DIAMETER),
+        diameter,
         ratio: 1.0,
         horizontal_fade: 1.0,
         vertical_fade: 1.0,
