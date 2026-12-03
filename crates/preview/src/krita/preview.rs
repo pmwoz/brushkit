@@ -246,8 +246,7 @@ pub fn draw_tip(
 
 /// A round marker paints a hard circle with antialiased edges, of the
 /// preset's `diameter`. Krita reads it with Qt's `QVariant::toDouble`, which
-/// gives 0 for a value that is not a number, so it draws nothing. A value Qt
-/// reads as infinite or NaN draws nothing here too.
+/// gives 0 for a value that is not a number, so it draws nothing.
 fn round_marker(preset: &KppPreset) -> MaskGenerator {
     let number = |text: &str| {
         text.parse()
