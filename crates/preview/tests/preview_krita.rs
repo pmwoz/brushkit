@@ -179,6 +179,7 @@ fn a_round_marker_diameter_reads_as_krita_reads_it() {
         ("string", "abc".into(), 0),
         ("string", "".into(), 0),
         ("string", "inf".into(), 0),
+        ("string", "120e&#x2212;1".into(), 12),
         ("bytearray", base64(b"12"), 12),
         ("bytearray", base64(b"\x0b12\t"), 12),
         ("bytearray", base64(b"12\0"), 0),
