@@ -170,6 +170,38 @@ fn paintops_without_a_tip_shape_say_so_and_round_markers_draw_a_circle() {
     assert_eq!(entry.source_dimensions, SourceDimensions::new(30, 30));
 }
 
+/// The values Krita's Qt 5.15.7 `QVariant::toDouble` gives for each param.
+#[test]
+fn a_round_marker_diameter_reads_as_krita_reads_it() {
+    let base64 = |bytes: &[u8]| base64::engine::general_purpose::STANDARD.encode(bytes);
+    for (kind, value, diameter) in [
+        ("string", " 12 ".to_string(), 12),
+        ("string", "abc".into(), 0),
+        ("string", "".into(), 0),
+        ("string", "inf".into(), 0),
+        ("bytearray", base64(b"12"), 12),
+        ("bytearray", base64(b"\x0b12\t"), 12),
+        ("bytearray", base64(b"12\0"), 0),
+        ("bytearray", base64("\u{a0}12".as_bytes()), 0),
+    ] {
+        let param = format!(r#"<param name="diameter" type="{kind}">{value}</param>"#);
+        let bytes = kpp_file("2.2", &preset("Marker", "roundmarker", "", &param));
+        let entry = only(&bytes, Format::Kpp);
+        let side = diameter.max(1);
+        assert_eq!(
+            entry.source_dimensions,
+            SourceDimensions::new(side, side),
+            "{kind} {value:?}"
+        );
+        let center = pixels(&entry)[(side * (side / 2) + side / 2) as usize];
+        assert_eq!(
+            center,
+            if diameter > 0 { 255 } else { 0 },
+            "{kind} {value:?}"
+        );
+    }
+}
+
 #[test]
 fn tip_types_brushkit_cannot_draw_are_unsupported_by_name() {
     for (brush, kind) in [
