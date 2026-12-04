@@ -16,6 +16,7 @@ brushkit-preview = { path = "crates/preview", version = "0.15.3", default-featur
 thiserror = "2"
 byteorder = "1"
 flate2 = "1.1.0"
+unicode-general-category = "1.1.0"
 # The Krita reader's XML and base64. plist 1.8 already depends on both, so
 # they add no crate to the tree. The reader uses quick-xml's 0.38 event API,
 # which reports entity references as their own events.

@@ -30,6 +30,7 @@ const LINKED: &str = r#"<Preset name="Linked" paintopid="paintbrush" embedded_re
 const AUTO: &str = r#"<Preset name="Auto" paintopid="paintbrush"><param name="brush_definition"><![CDATA[<Brush type="auto_brush" spacing="0.05"><MaskGenerator type="circle" id="soft" diameter="20" ratio="1" hfade="0.5" vfade="0.5" spikes="2" softness_curve="0,1;1,0;"/></Brush>]]></param></Preset>"#;
 const GAUSS: &str = r#"<Preset name="Gauss" paintopid="paintbrush"><param name="brush_definition"><![CDATA[<Brush type="auto_brush" angle="0.7"><MaskGenerator type="rct" id="gauss" diameter="24" ratio="0.5" hfade="0.4" vfade="0.6" spikes="5" antialiasEdges="1"/></Brush>]]></param></Preset>"#;
 const PROLOG: &str = r#"<Preset name="Prolog" paintopid="paintbrush"><param name="brush_definition"><![CDATA[<?xml version="1.0" standalone="&#x79;es"?><!--c--><?pi x?><!DOCTYPE Brush PUBLIC "p" 's' [<!ENTITY e "<>"> %p; <?q?>]> <Brush type="auto_brush" a="&amp;&#65;"><MaskGenerator type="circle" diameter="6"/></Brush>]]></param></Preset>"#;
+const AFTER_ROOT: &str = r#"<Preset name="After root" paintopid="paintbrush"><param name="brush_definition"><![CDATA[<Brush type="auto_brush" a="1" a="2" b="&nope;" c="&#0;" d="&#x110000;">&nope;<!--c--><x a="1"b="2"></x ><MaskGenerator type="rct" diameter="6" diameter="8" k="&nope;"/>]]></param></Preset>"#;
 const MARKER: &str = r#"<Preset name="Marker" paintopid="roundmarker"><param name="diameter" type="string">9</param></Preset>"#;
 const DEFORM: &str = r#"<Preset name="Deform" paintopid="deformbrush"><param name="Deform/action">1</param></Preset>"#;
 const MYB: &str = r#"{"version": 3, "settings": {"opaque": {"base_value": 0.9, "inputs": {"pressure": [[0, 0], [1, 1]]}}}}"#;
@@ -80,6 +81,7 @@ fn seeds() -> Vec<(&'static str, &'static str, Vec<u8>)> {
         ("krita_kpp", "no_tip", kpp_file_compressed("2.2", DEFORM)),
         ("krita_kpp", "gauss_spikes", kpp_file("2.2", GAUSS)),
         ("krita_kpp", "prolog", kpp_file("2.2", PROLOG)),
+        ("krita_kpp", "after_root", kpp_file("2.2", AFTER_ROOT)),
         ("krita_kpp", "round_marker", kpp_file("2.2", MARKER)),
         ("krita_kpp", "unsupported_version", kpp_file("5.1", AUTO)),
         ("krita_bundle", "small_bundle", bundle_seed()),
@@ -155,7 +157,13 @@ fn valid_krita_seeds_read() {
         Some(Tip::Auto { .. })
     ));
     assert_eq!(parse_kpp(&seed("krita_kpp", "no_tip")).unwrap().brush, None);
-    for name in ["auto_v2", "gauss_spikes", "prolog", "round_marker"] {
+    for name in [
+        "auto_v2",
+        "gauss_spikes",
+        "prolog",
+        "after_root",
+        "round_marker",
+    ] {
         let opts = PreviewOptions { max_cell: 8 };
         let set = preview(
             &seed("krita_kpp", name),

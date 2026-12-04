@@ -1,7 +1,7 @@
 //! Krita presets, `.kpp`: a PNG whose image is the thumbnail and whose text
 //! chunks carry the preset.
 
-use super::brush::{krita_brush_start, parse_brush_definition, BrushDefinition, Tip};
+use super::brush::{read_brush, BrushDefinition, Tip};
 use super::xml::{self, attributes, Text};
 use super::{malformed, png_text, too_large, KritaError};
 use base64::alphabet::STANDARD;
@@ -326,10 +326,7 @@ fn brush(text: String, bytes: bool) -> Result<Option<BrushDefinition>, KritaErro
         true => qt_utf8(&qt_base64(&text))?,
         false => text,
     };
-    let Some(start) = krita_brush_start(&text) else {
-        return Ok(None);
-    };
-    parse_brush_definition(&text[start..]).map(Some)
+    read_brush(&text)
 }
 
 /// Reads bytes as text as Qt 5's `QVariant::toString` does for a
@@ -402,7 +399,7 @@ fn base64(text: &str, what: &str) -> Result<Vec<u8>, KritaError> {
 pub(super) mod tests {
     use super::*;
     use crate::krita::png_text::tests::{png, zlib};
-    use crate::krita::MaskShape;
+    use crate::krita::{parse_brush_definition, MaskShape};
 
     /// A `.kpp` of `version` whose `preset` is a zTXt chunk, as Krita writes.
     pub(in crate::krita) fn kpp(version: &str, preset: &str) -> Vec<u8> {
@@ -592,6 +589,7 @@ pub(super) mod tests {
             format!(" <?xml version=\"1.0\"?>{TIP}"),
             format!("<!--c{TIP}"),
             "<Brush filename=\"tip.png\"".into(),
+            r#"<!DOCTYPE x [<!ENTITY e "v">]><Brush type="png_brush" filename="&e;" b/>"#.into(),
         ] {
             assert_eq!(brush_of(&[&text]).unwrap(), None, "{text:?}");
         }
@@ -664,6 +662,135 @@ pub(super) mod tests {
             let text = format!("{doctype}{TIP}");
             assert!(brush_of(&[&text]).unwrap().is_some(), "{text}");
         }
+    }
+
+    fn brush_both_ways(text: &str) -> Result<BrushDefinition, KritaError> {
+        let in_preset = brush_of(&[text]);
+        let direct = parse_brush_definition(text);
+        match (&in_preset, &direct) {
+            (Ok(Some(a)), Ok(b)) => assert_eq!(a, b, "{text:?}"),
+            (Err(a), Err(b)) => assert_eq!(
+                std::mem::discriminant(a),
+                std::mem::discriminant(b),
+                "{text:?}: {a:?} and {b:?}"
+            ),
+            _ => panic!("{text:?}: parse_kpp {in_preset:?}, parse_brush_definition {direct:?}"),
+        }
+        direct
+    }
+
+    /// Each expected value is what Krita 5.3.1's Qt 5.15.7 reads from the
+    /// same text with `QDomDocument::setContent`, `firstChildElement("Brush")`
+    /// and its `firstChildElement("MaskGenerator")`.
+    #[test]
+    fn a_brush_reads_as_qdom_reads_it_once_its_root_opens() {
+        let file = |text: &str| match brush_both_ways(text) {
+            Ok(BrushDefinition {
+                tip: Tip::File { file_name, .. },
+                attributes,
+            }) => (file_name, attributes),
+            other => panic!("{text:?}: {other:?}"),
+        };
+        let a = |value: &str| BTreeMap::from([("a".to_string(), value.to_string())]);
+        for (text, file_name, attributes) in [
+            (format!("{TIP}<Other/>"), "tip.png", BTreeMap::new()),
+            (r#"<Brush type="png_brush" filename="tip.png">"#.into(), "tip.png", BTreeMap::new()),
+            (r#"<Brush type="png_brush" filename="tip.png"></Other>"#.into(), "tip.png", BTreeMap::new()),
+            (r#"<Brush type="png_brush" filename="tip.png"/ >"#.into(), "tip.png", BTreeMap::new()),
+            (r#"<Brush type="png_brush" filename="a.png" filename="tip.png"/>"#.into(), "tip.png", BTreeMap::new()),
+            (r#"<Brush type="png_brush" filename="&nope;"/>"#.into(), "", BTreeMap::new()),
+            (r#"<Brush type="png_brush" filename="t&nope;ip.png"/>"#.into(), "tip.png", BTreeMap::new()),
+            (r#"<Brush type="png_brush" filename="tip.png">&nope;</Brush>"#.into(), "tip.png", BTreeMap::new()),
+            (r#"<Brush type="png_brush" filename="tip.png" a="&#0;"/>"#.into(), "tip.png", a("\0")),
+            (r#"<Brush type="png_brush" filename="tip.png" a="&#x110000;"/>"#.into(), "tip.png", a("\u{fffd}\u{fffd}")),
+            (r#"<Brush type="png_brush" filename="tip.png" a="&#xD83D;&#xDE00;"/>"#.into(), "tip.png", a("\u{1f600}")),
+            (r#"<Brush type="png_brush" filename="tip.png" a="x&#9;y	z"/>"#.into(), "tip.png", a("x\ty\tz")),
+            (r#"<!DOCTYPE x [<!ENTITY % e "v">]><Brush type="png_brush" filename="tip.png" a="&e;"/>"#.into(), "tip.png", a("")),
+            ("<Brush type=\"png_brush\" filename=\"tip.png\" a\u{301}=\"&x\u{301};\"/>".into(), "tip.png", BTreeMap::from([("a\u{301}".to_string(), String::new())])),
+        ] {
+            assert_eq!(file(&text), (file_name.to_string(), attributes), "{text:?}");
+        }
+
+        let diameter = |text: &str| match brush_both_ways(text) {
+            Ok(BrushDefinition {
+                tip: Tip::Auto { generator, .. },
+                ..
+            }) => generator.diameter,
+            other => panic!("{text:?}: {other:?}"),
+        };
+        let auto = |content: &str| format!(r#"<Brush type="auto_brush">{content}"#);
+        for (content, read) in [
+            (r#"<MaskGenerator diameter="5" a=1/></Brush>"#, 1.0),
+            (r#"<MaskGenerator diameter="5" a="<"/></Brush>"#, 1.0),
+            (r#"<MaskGenerator diameter="5""#, 1.0),
+            (r#"<MaskGenerator diameter="5"/><x a=1/></Brush>"#, 5.0),
+            (r#"<MaskGenerator diameter="5">"#, 5.0),
+            (r#"<MaskGenerator diameter="5"/"#, 5.0),
+            (r#"<MaskGenerator diameter="1" diameter="5"/></Brush>"#, 5.0),
+            (r#"<x a=1/><MaskGenerator diameter="5"/></Brush>"#, 1.0),
+            (r#"<x></y><MaskGenerator diameter="5"/></Brush>"#, 1.0),
+            (r#"<x><MaskGenerator diameter="5"/></x></Brush>"#, 1.0),
+            (r#"<!--a--b--><MaskGenerator diameter="5"/></Brush>"#, 1.0),
+            (r#"]]><MaskGenerator diameter="5"/></Brush>"#, 1.0),
+            (r#"&#xZZ;<MaskGenerator diameter="5"/></Brush>"#, 1.0),
+            (r#"<?xml x?><MaskGenerator diameter="5"/></Brush>"#, 1.0),
+            (r#"&nope;&#0;<MaskGenerator diameter="5"/></Brush>"#, 5.0),
+            (
+                "<x\u{301}/><MaskGenerator diameter=\"5\" a\u{301}=\"1\"/></Brush>",
+                5.0,
+            ),
+            (
+                "<x/><MaskGenerator\u{301}/><MaskGenerator diameter=\"5\"/></Brush>",
+                5.0,
+            ),
+            (
+                "<x \u{10400}=\"v\"/><MaskGenerator diameter=\"5\"/></Brush>",
+                1.0,
+            ),
+            ("<\u{345}x/><MaskGenerator diameter=\"5\"/></Brush>", 1.0),
+            (
+                r#"<![CDATA[<x>]]><?p x?><!-- c -->a]]b<x a="1"b="&nope;"></x ><MaskGenerator diameter="5"/></Brush>"#,
+                5.0,
+            ),
+        ] {
+            assert_eq!(diameter(&auto(content)), read, "{content:?}");
+        }
+    }
+
+    /// Krita reads the second text as no brush and the others as a brush.
+    /// The sixth reads a mask of diameter 9 from the entity.
+    #[test]
+    fn a_declared_entity_in_a_brush_fails() {
+        for text in [
+            r#"<!DOCTYPE x [<!ENTITY e "v">]><Brush type="png_brush" filename="&e;"/>"#,
+            r#"<!DOCTYPE x [<!ENTITY e "<">]><Brush type="png_brush" filename="tip.png" a="&e;"/>"#,
+            r#"<!DOCTYPE x [<!ENTITY e "v">]><Brush type="auto_brush">&e;<MaskGenerator diameter="5"/></Brush>"#,
+            r#"<!DOCTYPE x [<!ENTITY e "v">]><Brush type="auto_brush"><MaskGenerator diameter="5"/>&e;</Brush>"#,
+            r#"<!DOCTYPE x [<!ENTITY e "v">]><Brush type="png_brush" filename="tip.png"><x a="&e;"/></Brush>"#,
+            r#"<!DOCTYPE x [<!ENTITY e "<MaskGenerator diameter='9'/>">]><Brush type="auto_brush">&e;]]></Brush>"#,
+            r#"<!DOCTYPE x [<!ENTITY e "v">]><Brush type="auto_brush">&e; &<MaskGenerator diameter="5"/></Brush>"#,
+            r#"<!DOCTYPE x [<!ENTITY e "v">]><Brush type="auto_brush"><x a="&e;" b></Brush>"#,
+            r#"<!DOCTYPE x [<!ENTITY e "v">]><Brush type="auto_brush"><MaskGenerator a="&e;<"/></Brush>"#,
+        ] {
+            assert!(
+                matches!(brush_both_ways(text), Err(KritaError::Malformed(_))),
+                "{text}"
+            );
+        }
+    }
+
+    /// The zTXt text is Latin-1, so each byte past ASCII doubles in UTF-8.
+    #[test]
+    fn a_brush_over_the_limit_once_decoded_is_too_large() {
+        let content = "\u{e9}".repeat(MAX_PRESET_XML_BYTES / 4 + 1);
+        let xml = format!(
+            r#"<Preset paintopid="p"><param name="brush_definition"><![CDATA[{TIP}{content}]]></param></Preset>"#
+        );
+        assert!(xml.len() < MAX_PRESET_XML_BYTES);
+        assert!(matches!(
+            parse_kpp(&kpp("2.2", &xml)),
+            Err(KritaError::TooLarge { .. })
+        ));
     }
 
     #[test]
