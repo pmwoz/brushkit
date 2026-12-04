@@ -20,7 +20,6 @@ flate2 = "1.1.0"
 # they add no crate to the tree. The reader uses quick-xml's 0.38 event API,
 # which reports entity references as their own events.
 quick-xml = "0.38.0"
-# XML name characters by Unicode general category, as Qt 5's XML reader classes them.
 unicode-general-category = "1.1.0"
 base64 = "0.22.0"
 # The Krita reader's .myb JSON. The minimums match brushkit-abr's serde, so

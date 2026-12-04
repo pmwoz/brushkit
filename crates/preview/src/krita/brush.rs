@@ -395,18 +395,11 @@ impl<'a> Scan<'a> {
         definition(attributes, generator).map(Some)
     }
 
-    /// Reads the content of `<Brush>`, which starts at `root`, from the end
-    /// of its start tag to QDom's first error or `</Brush>`. Returns the
-    /// attributes of the first `<MaskGenerator>` child whose start tag QDom
-    /// completes. Every reference up to the end is checked, so a declared
-    /// entity after that child fails too.
     fn content(&mut self, root: &'a str) -> Result<Option<BTreeMap<String, String>>, KritaError> {
         let mut generator = None;
         if !self.eat(">") {
             return Ok(None);
         }
-        // Where each open element below `<Brush>` starts its name in `root`.
-        // `brush` checked that `root` fits in a `u32`.
         let mut open: Vec<u32> = Vec::new();
         loop {
             let text = self.rest.split('<').next().unwrap_or_default();
@@ -463,10 +456,8 @@ impl<'a> Scan<'a> {
 }
 
 /// The length of the XML name at the start of `text`, by the classes of
-/// Qt 5's XML reader. In ASCII, a letter, `_` or `:` starts a name, and a
-/// digit, `-` or `.` continues it. Past ASCII, a letter or a letter number
-/// starts a name, and a digit, another number or a mark continues it. Qt
-/// reads UTF-16 code units, so a character past U+FFFF is no name character.
+/// Qt 5's XML reader. Qt reads UTF-16 code units, so a character past U+FFFF
+/// is no name character.
 fn name_len(text: &str) -> usize {
     use GeneralCategory::*;
     text.char_indices()
@@ -519,9 +510,9 @@ fn char_reference(reference: &str) -> Option<u32> {
 /// attributes and a `<MaskGenerator>` whose start tag completed. A repeated
 /// attribute keeps its last value and an unknown entity reads as empty text.
 /// A text in which Krita finds no brush is [`KritaError::Malformed`], and so
-/// is a reference to an entity its document type declares, read before
-/// QDom's first error. A `text` over [`MAX_PRESET_XML_BYTES`] is
-/// [`KritaError::TooLarge`].
+/// is one that refers to an entity its document type declares in a start tag
+/// that QDom completes or in character data that ends before QDom's first
+/// error. A `text` over [`MAX_PRESET_XML_BYTES`] is [`KritaError::TooLarge`].
 pub fn parse_brush_definition(text: &str) -> Result<BrushDefinition, KritaError> {
     if text.len() > MAX_PRESET_XML_BYTES {
         return Err(too_large(WHAT, text.len(), MAX_PRESET_XML_BYTES));
