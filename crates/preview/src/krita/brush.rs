@@ -5,6 +5,7 @@
 use super::{malformed, too_large, KritaError, MAX_PRESET_XML_BYTES};
 use quick_xml::escape::resolve_predefined_entity;
 use std::collections::{BTreeMap, BTreeSet};
+use unicode_general_category::{get_general_category, GeneralCategory};
 
 /// The `<Brush>` element of a preset's `brush_definition` param.
 #[derive(Debug, Clone, PartialEq)]
@@ -117,7 +118,7 @@ const WHAT: &str = "brush_definition";
 /// `<Brush>` reads up to the first error, and `None` means Krita finds no
 /// brush. This does not check the grammar of the declarations inside a
 /// document type's internal subset or expand the entities they declare: a
-/// reference to a declared general entity fails.
+/// reference it reads to a declared general entity fails.
 pub(super) fn read_brush(text: &str) -> Result<Option<BrushDefinition>, KritaError> {
     // Qt's XML reader takes U+FFFE and U+FFFF as the end of its input.
     let text = text
@@ -126,7 +127,7 @@ pub(super) fn read_brush(text: &str) -> Result<Option<BrushDefinition>, KritaErr
         .unwrap_or_default();
     let mut s = Scan {
         rest: text,
-        declared: BTreeSet::new(),
+        declared_entities: BTreeSet::new(),
     };
     loop {
         s.space();
@@ -150,8 +151,7 @@ pub(super) fn read_brush(text: &str) -> Result<Option<BrushDefinition>, KritaErr
 
 struct Scan<'a> {
     rest: &'a str,
-    /// The general entities the document type declares.
-    declared: BTreeSet<&'a str>,
+    declared_entities: BTreeSet<&'a str>,
 }
 
 impl<'a> Scan<'a> {
@@ -208,8 +208,8 @@ impl<'a> Scan<'a> {
 
     /// A checked value with its references read as QDom reads them. An
     /// unknown entity is empty text. A character reference past U+FFFF is the
-    /// two UTF-16 code units Qt computes, which are lone surrogates past
-    /// U+10FFFF and become U+FFFD here.
+    /// two UTF-16 code units Qt computes, which past U+10FFFF are no valid
+    /// pair. A lone surrogate becomes U+FFFD here.
     fn expanded(&self, value: &str) -> Result<String, KritaError> {
         let mut parts = value.split('&');
         let mut units: Vec<u16> = parts.next().unwrap_or_default().encode_utf16().collect();
@@ -223,7 +223,7 @@ impl<'a> Scan<'a> {
                 Some(code) => units.push(code as u16),
                 None => match resolve_predefined_entity(reference) {
                     Some(text) => units.extend(text.encode_utf16()),
-                    None if self.declared.contains(reference) => {
+                    None if self.declared_entities.contains(reference) => {
                         return Err(malformed(format!(
                             "{WHAT} uses &{reference};, which its document type declares"
                         )))
@@ -317,11 +317,10 @@ impl<'a> Scan<'a> {
             } else if self.eat("<!ATTLIST") {
                 self.markup_declaration(true)
             } else if self.eat("<!ENTITY") {
-                // A parameter entity's name follows `%`.
                 let rest = self.rest.trim_start_matches([' ', '\t', '\r', '\n']);
                 let name = &rest[..name_len(rest)];
-                if !name.is_empty() {
-                    self.declared.insert(name);
+                if !rest.starts_with('%') && !name.is_empty() {
+                    self.declared_entities.insert(name);
                 }
                 self.markup_declaration(false)
             } else if self.eat("<!ELEMENT") || self.eat("<!NOTATION") {
@@ -380,33 +379,39 @@ impl<'a> Scan<'a> {
             .map(Some)
     }
 
-    /// Reads from the name of the root element on.
     fn brush(&mut self) -> Result<Option<BrushDefinition>, KritaError> {
+        let root = self.rest;
         if self.name() != Some("Brush") {
             return Ok(None);
         }
         let Some(attributes) = self.start_tag()? else {
             return Ok(None);
         };
-        let generator = match attributes.get("type").is_some_and(|t| t == "auto_brush") {
-            true => self.mask_generator()?,
-            false => None,
-        };
+        let len = root.len() + 1;
+        if len > MAX_PRESET_XML_BYTES {
+            return Err(too_large(WHAT, len, MAX_PRESET_XML_BYTES));
+        }
+        let generator = self.content(root)?;
         definition(attributes, generator).map(Some)
     }
 
-    /// The attributes of the first `<MaskGenerator>` child whose start tag
-    /// QDom completes before its first error, read from the end of the
-    /// `<Brush>` start tag. Nothing after that start tag changes the brush.
-    fn mask_generator(&mut self) -> Result<Option<BTreeMap<String, String>>, KritaError> {
+    /// Reads the content of `<Brush>`, which starts at `root`, from the end
+    /// of its start tag to QDom's first error or `</Brush>`. Returns the
+    /// attributes of the first `<MaskGenerator>` child whose start tag QDom
+    /// completes. Every reference up to the end is checked, so a declared
+    /// entity after that child fails too.
+    fn content(&mut self, root: &'a str) -> Result<Option<BTreeMap<String, String>>, KritaError> {
+        let mut generator = None;
         if !self.eat(">") {
             return Ok(None);
         }
-        let mut open = vec!["Brush"];
-        while let Some(&parent) = open.last() {
+        // Where each open element below `<Brush>` starts its name in `root`.
+        // `brush` checked that `root` fits in a `u32`.
+        let mut open: Vec<u32> = Vec::new();
+        loop {
             let text = self.rest.split('<').next().unwrap_or_default();
             if text.contains("]]>") || !valid_references(text) {
-                return Ok(None);
+                break;
             }
             self.expanded(text)?;
             self.rest = &self.rest[text.len()..];
@@ -419,45 +424,71 @@ impl<'a> Scan<'a> {
             } else if self.eat("<?") {
                 self.instruction(false)
             } else if self.eat("</") {
-                self.name() == Some(parent)
-                    && {
-                        self.space();
-                        self.eat(">")
-                    }
-                    && open.pop().is_some()
+                let parent = open.last().map_or("Brush", |&at| {
+                    let name = &root[at as usize..];
+                    &name[..name_len(name)]
+                });
+                let closed = self.name() == Some(parent) && {
+                    self.space();
+                    self.eat(">")
+                };
+                if closed && open.pop().is_none() {
+                    break;
+                }
+                closed
             } else {
                 self.eat("<");
+                let at = (root.len() - self.rest.len()) as u32;
                 let Some(name) = self.name() else {
-                    return Ok(None);
+                    break;
                 };
                 let Some(attributes) = self.start_tag()? else {
-                    return Ok(None);
+                    break;
                 };
-                if open.len() == 1 && name == "MaskGenerator" {
-                    return Ok(Some(attributes));
+                if open.is_empty() && name == "MaskGenerator" && generator.is_none() {
+                    generator = Some(attributes);
                 }
-                open.push(name);
-                self.eat(">") || self.eat("/>") && open.pop().is_some()
+                let opened = self.eat(">");
+                if opened {
+                    open.push(at);
+                }
+                opened || self.eat("/>")
             };
             if !read {
-                return Ok(None);
+                break;
             }
         }
-        Ok(None)
+        Ok(generator)
     }
 }
 
+/// The length of the XML name at the start of `text`, by the classes of
+/// Qt 5's XML reader. In ASCII, a letter, `_` or `:` starts a name, and a
+/// digit, `-` or `.` continues it. Past ASCII, a letter or a letter number
+/// starts a name, and a digit, another number or a mark continues it. Qt
+/// reads UTF-16 code units, so a character past U+FFFF is no name character.
 fn name_len(text: &str) -> usize {
+    use GeneralCategory::*;
     text.char_indices()
         .find(|&(i, c)| {
-            let start = c.is_alphabetic() || c == '_' || c == ':';
-            !(start || i > 0 && (c.is_alphanumeric() || c == '-' || c == '.'))
+            let (starts, continues) = match c {
+                'a'..='z' | 'A'..='Z' | '_' | ':' => (true, true),
+                '0'..='9' | '-' | '.' => (false, true),
+                '\0'..='\x7f' | '\u{10000}'.. => (false, false),
+                _ => match get_general_category(c) {
+                    UppercaseLetter | LowercaseLetter | TitlecaseLetter | ModifierLetter
+                    | OtherLetter | LetterNumber => (true, true),
+                    DecimalNumber | OtherNumber | NonspacingMark | SpacingMark | EnclosingMark => {
+                        (false, true)
+                    }
+                    _ => (false, false),
+                },
+            };
+            !(starts || i > 0 && continues)
         })
         .map_or(text.len(), |(i, _)| i)
 }
 
-/// QDom fails on an `&` that does not start a reference: a name, or a `#`
-/// form that [`char_reference`] reads, ended by `;`.
 fn valid_references(text: &str) -> bool {
     text.split('&').skip(1).all(|part| {
         part.split_once(';')
@@ -487,9 +518,10 @@ fn char_reference(reference: &str) -> Option<u32> {
 /// XML error ends the reading and keeps what came before it: the `<Brush>`
 /// attributes and a `<MaskGenerator>` whose start tag completed. A repeated
 /// attribute keeps its last value and an unknown entity reads as empty text.
-/// A text in which Krita finds no brush, or that uses an entity its document
-/// type declares, is [`KritaError::Malformed`]. A `text` over
-/// [`MAX_PRESET_XML_BYTES`] is [`KritaError::TooLarge`].
+/// A text in which Krita finds no brush is [`KritaError::Malformed`], and so
+/// is a reference to an entity its document type declares, read before
+/// QDom's first error. A `text` over [`MAX_PRESET_XML_BYTES`] is
+/// [`KritaError::TooLarge`].
 pub fn parse_brush_definition(text: &str) -> Result<BrushDefinition, KritaError> {
     if text.len() > MAX_PRESET_XML_BYTES {
         return Err(too_large(WHAT, text.len(), MAX_PRESET_XML_BYTES));

@@ -663,14 +663,16 @@ pub(super) mod tests {
         }
     }
 
-    /// The brush `parse_kpp` reads from `text`, which `parse_brush_definition`
-    /// must read the same.
     fn brush_both_ways(text: &str) -> Result<BrushDefinition, KritaError> {
         let in_preset = brush_of(&[text]);
         let direct = parse_brush_definition(text);
         match (&in_preset, &direct) {
             (Ok(Some(a)), Ok(b)) => assert_eq!(a, b, "{text:?}"),
-            (Err(_), Err(_)) => {}
+            (Err(a), Err(b)) => assert_eq!(
+                std::mem::discriminant(a),
+                std::mem::discriminant(b),
+                "{text:?}: {a:?} and {b:?}"
+            ),
             _ => panic!("{text:?}: parse_kpp {in_preset:?}, parse_brush_definition {direct:?}"),
         }
         direct
@@ -699,13 +701,11 @@ pub(super) mod tests {
             (r#"<Brush type="png_brush" filename="t&nope;ip.png"/>"#.into(), "tip.png", BTreeMap::new()),
             (r#"<Brush type="png_brush" filename="tip.png">&nope;</Brush>"#.into(), "tip.png", BTreeMap::new()),
             (r#"<Brush type="png_brush" filename="tip.png" a="&#0;"/>"#.into(), "tip.png", a("\0")),
-            // Qt makes two lone surrogates of a reference past U+10FFFF, and a
-            // Rust string holds each as U+FFFD.
             (r#"<Brush type="png_brush" filename="tip.png" a="&#x110000;"/>"#.into(), "tip.png", a("\u{fffd}\u{fffd}")),
             (r#"<Brush type="png_brush" filename="tip.png" a="&#xD83D;&#xDE00;"/>"#.into(), "tip.png", a("\u{1f600}")),
             (r#"<Brush type="png_brush" filename="tip.png" a="x&#9;y	z"/>"#.into(), "tip.png", a("x\ty\tz")),
             (r#"<!DOCTYPE x [<!ENTITY % e "v">]><Brush type="png_brush" filename="tip.png" a="&e;"/>"#.into(), "tip.png", a("")),
-            (r#"<!DOCTYPE x [<!ENTITY e "v">]><Brush type="png_brush" filename="tip.png">&e;</Brush>"#.into(), "tip.png", BTreeMap::new()),
+            ("<Brush type=\"png_brush\" filename=\"tip.png\" a\u{301}=\"&x\u{301};\"/>".into(), "tip.png", BTreeMap::from([("a\u{301}".to_string(), String::new())])),
         ] {
             assert_eq!(file(&text), (file_name.to_string(), attributes), "{text:?}");
         }
@@ -735,6 +735,19 @@ pub(super) mod tests {
             (r#"<?xml x?><MaskGenerator diameter="5"/></Brush>"#, 1.0),
             (r#"&nope;&#0;<MaskGenerator diameter="5"/></Brush>"#, 5.0),
             (
+                "<x\u{301}/><MaskGenerator diameter=\"5\" a\u{301}=\"1\"/></Brush>",
+                5.0,
+            ),
+            (
+                "<x/><MaskGenerator\u{301}/><MaskGenerator diameter=\"5\"/></Brush>",
+                5.0,
+            ),
+            (
+                "<x \u{10400}=\"v\"/><MaskGenerator diameter=\"5\"/></Brush>",
+                1.0,
+            ),
+            ("<\u{345}x/><MaskGenerator diameter=\"5\"/></Brush>", 1.0),
+            (
                 r#"<![CDATA[<x>]]><?p x?><!-- c -->a]]b<x a="1"b="&nope;"></x ><MaskGenerator diameter="5"/></Brush>"#,
                 5.0,
             ),
@@ -743,21 +756,35 @@ pub(super) mod tests {
         }
     }
 
-    /// A reference to an entity the document type declares fails, because
-    /// brushkit does not expand declared entities. Krita reads the second
-    /// text as no brush and the others as a brush.
+    /// Krita reads the second text as no brush and the others as a brush.
     #[test]
     fn a_declared_entity_in_a_brush_fails() {
         for text in [
             r#"<!DOCTYPE x [<!ENTITY e "v">]><Brush type="png_brush" filename="&e;"/>"#,
             r#"<!DOCTYPE x [<!ENTITY e "<">]><Brush type="png_brush" filename="tip.png" a="&e;"/>"#,
             r#"<!DOCTYPE x [<!ENTITY e "v">]><Brush type="auto_brush">&e;<MaskGenerator diameter="5"/></Brush>"#,
+            r#"<!DOCTYPE x [<!ENTITY e "v">]><Brush type="auto_brush"><MaskGenerator diameter="5"/>&e;</Brush>"#,
+            r#"<!DOCTYPE x [<!ENTITY e "v">]><Brush type="png_brush" filename="tip.png"><x a="&e;"/></Brush>"#,
         ] {
             assert!(
                 matches!(brush_both_ways(text), Err(KritaError::Malformed(_))),
                 "{text}"
             );
         }
+    }
+
+    /// The zTXt text is Latin-1, so each byte past ASCII doubles in UTF-8.
+    #[test]
+    fn a_brush_over_the_limit_once_decoded_is_too_large() {
+        let content = "\u{e9}".repeat(MAX_PRESET_XML_BYTES / 4 + 1);
+        let xml = format!(
+            r#"<Preset paintopid="p"><param name="brush_definition"><![CDATA[{TIP}{content}]]></param></Preset>"#
+        );
+        assert!(xml.len() < MAX_PRESET_XML_BYTES);
+        assert!(matches!(
+            parse_kpp(&kpp("2.2", &xml)),
+            Err(KritaError::TooLarge { .. })
+        ));
     }
 
     #[test]

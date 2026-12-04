@@ -19,6 +19,7 @@ zune-core.workspace = true
 # stored as base64, and MyPaint JSON.
 flate2.workspace = true
 quick-xml.workspace = true
+unicode-general-category.workspace = true
 base64.workspace = true
 serde.workspace = true
 serde_json.workspace = true
