@@ -1,7 +1,7 @@
 //! Krita presets, `.kpp`: a PNG whose image is the thumbnail and whose text
 //! chunks carry the preset.
 
-use super::brush::{parse_brush_definition, BrushDefinition, Tip};
+use super::brush::{krita_finds_brush, parse_brush_definition, BrushDefinition, Tip};
 use super::xml::{self, attributes, Text};
 use super::{malformed, png_text, too_large, KritaError};
 use base64::alphabet::STANDARD;
@@ -40,9 +40,10 @@ pub struct KppPreset {
     /// Every `<param>` but `brush_definition`, by name, as Krita stores it.
     /// When a name repeats, the last one wins, as in Krita.
     pub params: BTreeMap<String, ParamValue>,
-    /// The `brush_definition` param, `None` when the preset has none or it is
-    /// empty, as for paintops that draw without a tip. A `bytearray` one is
-    /// decoded from base64 and read as text as Krita 5 reads it.
+    /// The last `brush_definition` param, `None` when the preset has none or
+    /// Krita finds no `<Brush>` in it, as for paintops that draw without a
+    /// tip. A `bytearray` one is decoded from base64 and read as text as
+    /// Krita 5 reads it.
     pub brush: Option<BrushDefinition>,
     /// The `<resources>` the preset embeds, in file order. Krita reads them
     /// only at version `5.0`, so at `2.2` this is empty.
@@ -204,7 +205,7 @@ fn parse_preset(xml: &str, version: KppVersion) -> Result<Parts, KritaError> {
     let mut root = None;
     let mut params = BTreeMap::new();
     let mut param_count = 0;
-    let mut brush = None;
+    let mut brush_definition = None;
     let mut resources = Vec::new();
     // The depth of the `<resources>` element being read, and whether one was.
     let mut in_resources = None;
@@ -283,13 +284,7 @@ fn parse_preset(xml: &str, version: KppVersion) -> Result<Parts, KritaError> {
             let text = text.finish();
             match element {
                 Open::Param { name, bytes } if name == "brush_definition" => {
-                    let text = match bytes {
-                        true => qt_utf8(&qt_base64(&text))?,
-                        false => text,
-                    };
-                    brush = (!text.trim().is_empty())
-                        .then(|| parse_brush_definition(&text))
-                        .transpose()?;
+                    brush_definition = Some((text, bytes));
                 }
                 Open::Param { name, bytes } => {
                     let value = match bytes {
@@ -321,9 +316,22 @@ fn parse_preset(xml: &str, version: KppVersion) -> Result<Parts, KritaError> {
         paintop_id,
         version,
         params,
-        brush,
+        brush: brush_definition.map_or(Ok(None), |(text, bytes)| brush(text, bytes))?,
         resources,
     })
+}
+
+/// The brush Krita reads from a `brush_definition` param, `None` when it
+/// finds no `<Brush>` in the text.
+fn brush(text: String, bytes: bool) -> Result<Option<BrushDefinition>, KritaError> {
+    let text = match bytes {
+        true => qt_utf8(&qt_base64(&text))?,
+        false => text,
+    };
+    if !krita_finds_brush(&text) {
+        return Ok(None);
+    }
+    parse_brush_definition(&text).map(Some)
 }
 
 /// Reads bytes as text as Qt 5's `QVariant::toString` does for a
