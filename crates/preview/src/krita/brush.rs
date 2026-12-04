@@ -117,8 +117,8 @@ const WHAT: &str = "brush_definition";
 /// and takes the document's first child element named `Brush`. QDom keeps the
 /// elements it read before an error, so the text has a brush when its root
 /// opens as `<Brush>`. This reads the text up to there as Qt 5's QDom does,
-/// but does not check the declarations inside a document type's internal
-/// subset.
+/// except for the grammar of the declarations inside a document type's
+/// internal subset and the parameter entities they declare.
 pub(super) fn krita_brush_start(text: &str) -> Option<usize> {
     // Qt's XML reader takes U+FFFE and U+FFFF as the end of its input.
     let text = text
@@ -200,7 +200,7 @@ impl<'a> Scan<'a> {
             return None;
         }
         self.space();
-        self.quoted().filter(|value| well_formed(value))
+        self.quoted().filter(|value| valid_attribute_value(value))
     }
 
     fn comment(&mut self) -> bool {
@@ -308,7 +308,7 @@ impl<'a> Scan<'a> {
                 return true;
             }
             let quoted = self.quoted();
-            if !quoted.is_some_and(|value| !attribute_list || well_formed(value)) {
+            if !quoted.is_some_and(|value| !attribute_list || valid_attribute_value(value)) {
                 return false;
             }
         }
@@ -338,7 +338,7 @@ fn name_len(text: &str) -> usize {
         .map_or(text.len(), |(i, _)| i)
 }
 
-fn well_formed(value: &str) -> bool {
+fn valid_attribute_value(value: &str) -> bool {
     !value.contains('<')
         && value.split('&').skip(1).all(|part| {
             part.split_once(';')
