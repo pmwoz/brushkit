@@ -666,6 +666,103 @@ pub(super) mod tests {
         }
     }
 
+    /// The brush `parse_kpp` reads from `text`, which `parse_brush_definition`
+    /// must read the same.
+    fn brush_both_ways(text: &str) -> Result<BrushDefinition, KritaError> {
+        let in_preset = brush_of(&[text]);
+        let direct = parse_brush_definition(text);
+        match (&in_preset, &direct) {
+            (Ok(Some(a)), Ok(b)) => assert_eq!(a, b, "{text:?}"),
+            (Err(_), Err(_)) => {}
+            _ => panic!("{text:?}: parse_kpp {in_preset:?}, parse_brush_definition {direct:?}"),
+        }
+        direct
+    }
+
+    /// Each expected value is what Krita 5.3.1's Qt 5.15.7 reads from the
+    /// same text with `QDomDocument::setContent`, `firstChildElement("Brush")`
+    /// and its `firstChildElement("MaskGenerator")`.
+    #[test]
+    fn a_brush_reads_as_qdom_reads_it_once_its_root_opens() {
+        let file = |text: &str| match brush_both_ways(text) {
+            Ok(BrushDefinition {
+                tip: Tip::File { file_name, .. },
+                attributes,
+            }) => (file_name, attributes),
+            other => panic!("{text:?}: {other:?}"),
+        };
+        let a = |value: &str| BTreeMap::from([("a".to_string(), value.to_string())]);
+        for (text, file_name, attributes) in [
+            (format!("{TIP}<Other/>"), "tip.png", BTreeMap::new()),
+            (r#"<Brush type="png_brush" filename="tip.png">"#.into(), "tip.png", BTreeMap::new()),
+            (r#"<Brush type="png_brush" filename="tip.png"></Other>"#.into(), "tip.png", BTreeMap::new()),
+            (r#"<Brush type="png_brush" filename="tip.png"/ >"#.into(), "tip.png", BTreeMap::new()),
+            (r#"<Brush type="png_brush" filename="a.png" filename="tip.png"/>"#.into(), "tip.png", BTreeMap::new()),
+            (r#"<Brush type="png_brush" filename="&nope;"/>"#.into(), "", BTreeMap::new()),
+            (r#"<Brush type="png_brush" filename="t&nope;ip.png"/>"#.into(), "tip.png", BTreeMap::new()),
+            (r#"<Brush type="png_brush" filename="tip.png">&nope;</Brush>"#.into(), "tip.png", BTreeMap::new()),
+            (r#"<Brush type="png_brush" filename="tip.png" a="&#0;"/>"#.into(), "tip.png", a("\0")),
+            // Qt makes two lone surrogates of a reference past U+10FFFF, and a
+            // Rust string holds each as U+FFFD.
+            (r#"<Brush type="png_brush" filename="tip.png" a="&#x110000;"/>"#.into(), "tip.png", a("\u{fffd}\u{fffd}")),
+            (r#"<Brush type="png_brush" filename="tip.png" a="&#xD83D;&#xDE00;"/>"#.into(), "tip.png", a("\u{1f600}")),
+            (r#"<Brush type="png_brush" filename="tip.png" a="x&#9;y	z"/>"#.into(), "tip.png", a("x\ty\tz")),
+            (r#"<!DOCTYPE x [<!ENTITY % e "v">]><Brush type="png_brush" filename="tip.png" a="&e;"/>"#.into(), "tip.png", a("")),
+            (r#"<!DOCTYPE x [<!ENTITY e "v">]><Brush type="png_brush" filename="tip.png">&e;</Brush>"#.into(), "tip.png", BTreeMap::new()),
+        ] {
+            assert_eq!(file(&text), (file_name.to_string(), attributes), "{text:?}");
+        }
+
+        let diameter = |text: &str| match brush_both_ways(text) {
+            Ok(BrushDefinition {
+                tip: Tip::Auto { generator, .. },
+                ..
+            }) => generator.diameter,
+            other => panic!("{text:?}: {other:?}"),
+        };
+        let auto = |content: &str| format!(r#"<Brush type="auto_brush">{content}"#);
+        for (content, read) in [
+            (r#"<MaskGenerator diameter="5" a=1/></Brush>"#, 1.0),
+            (r#"<MaskGenerator diameter="5" a="<"/></Brush>"#, 1.0),
+            (r#"<MaskGenerator diameter="5""#, 1.0),
+            (r#"<MaskGenerator diameter="5"/><x a=1/></Brush>"#, 5.0),
+            (r#"<MaskGenerator diameter="5">"#, 5.0),
+            (r#"<MaskGenerator diameter="5"/"#, 5.0),
+            (r#"<MaskGenerator diameter="1" diameter="5"/></Brush>"#, 5.0),
+            (r#"<x a=1/><MaskGenerator diameter="5"/></Brush>"#, 1.0),
+            (r#"<x></y><MaskGenerator diameter="5"/></Brush>"#, 1.0),
+            (r#"<x><MaskGenerator diameter="5"/></x></Brush>"#, 1.0),
+            (r#"<!--a--b--><MaskGenerator diameter="5"/></Brush>"#, 1.0),
+            (r#"]]><MaskGenerator diameter="5"/></Brush>"#, 1.0),
+            (r#"&#xZZ;<MaskGenerator diameter="5"/></Brush>"#, 1.0),
+            (r#"<?xml x?><MaskGenerator diameter="5"/></Brush>"#, 1.0),
+            (r#"&nope;&#0;<MaskGenerator diameter="5"/></Brush>"#, 5.0),
+            (
+                r#"<![CDATA[<x>]]><?p x?><!-- c -->a]]b<x a="1"b="&nope;"></x ><MaskGenerator diameter="5"/></Brush>"#,
+                5.0,
+            ),
+        ] {
+            assert_eq!(diameter(&auto(content)), read, "{content:?}");
+        }
+    }
+
+    /// A reference to an entity the document type declares fails, because
+    /// brushkit does not expand declared entities. Krita reads the second
+    /// text as no brush and the others as a brush.
+    #[test]
+    fn a_declared_entity_in_a_brush_fails() {
+        for text in [
+            r#"<!DOCTYPE x [<!ENTITY e "v">]><Brush type="png_brush" filename="&e;"/>"#,
+            r#"<!DOCTYPE x [<!ENTITY e "<">]><Brush type="png_brush" filename="tip.png" a="&e;"/>"#,
+            r#"<!DOCTYPE x [<!ENTITY e "v">]><Brush type="auto_brush">&e;<MaskGenerator diameter="5"/></Brush>"#,
+        ] {
+            assert!(
+                matches!(brush_both_ways(text), Err(KritaError::Malformed(_))),
+                "{text}"
+            );
+        }
+    }
+
     #[test]
     fn the_last_brush_definition_wins() {
         let bad_values = r#"<Brush type="auto_brush" spacing="wide"/>"#;
