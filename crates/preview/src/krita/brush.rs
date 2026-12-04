@@ -118,18 +118,24 @@ const WHAT: &str = "brush_definition";
 /// an error, so the text has a brush when its root opens as `<Brush>`. Before
 /// the root, QDom accepts only an XML declaration at the very start,
 /// processing instructions, comments, document types and XML whitespace. A
-/// leading U+FEFF fails it, though quick-xml skips one.
+/// leading U+FEFF fails it, though quick-xml skips one. quick-xml can end a
+/// document type at a `>` inside a quoted value or a comment of its internal
+/// subset, so after a document type anything up to the root passes.
 pub(super) fn krita_finds_brush(text: &str) -> bool {
     if text.starts_with('\u{feff}') {
         return false;
     }
     let mut reader = Reader::from_str(text);
     let mut at_start = true;
+    let mut after_doctype = false;
     loop {
         match reader.read_event() {
+            Ok(Event::Eof) | Err(_) => return false,
             Ok(Event::Start(e) | Event::Empty(e)) => return e.name().as_ref() == b"Brush",
+            Ok(Event::DocType(_)) => after_doctype = true,
+            Ok(_) if after_doctype => {}
             Ok(Event::Decl(_)) if at_start => {}
-            Ok(Event::PI(_) | Event::Comment(_) | Event::DocType(_)) => {}
+            Ok(Event::PI(_) | Event::Comment(_)) => {}
             Ok(Event::Text(t)) if t.iter().all(|b| b" \t\r\n".contains(b)) => {}
             _ => return false,
         }

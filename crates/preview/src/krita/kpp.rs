@@ -610,6 +610,14 @@ pub(super) mod tests {
     fn a_prolog_before_the_brush_reads() {
         let text = format!("<?xml version=\"1.0\"?>\n<!--c--><?pi x?><!DOCTYPE Brush> \t\r\n{TIP}");
         assert!(brush_of(&[&text]).unwrap().is_some());
+        for doctype in [
+            r#"<!DOCTYPE x [<!ENTITY e "a>b">]>"#,
+            "<!DOCTYPE x [<!-- > -->]>",
+            "<!DOCTYPE x SYSTEM 'a>b'>",
+        ] {
+            let text = format!("{doctype}{TIP}");
+            assert!(brush_of(&[&text]).unwrap().is_some(), "{text}");
+        }
     }
 
     #[test]
