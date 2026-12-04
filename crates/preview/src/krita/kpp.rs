@@ -1,7 +1,7 @@
 //! Krita presets, `.kpp`: a PNG whose image is the thumbnail and whose text
 //! chunks carry the preset.
 
-use super::brush::{krita_finds_brush, parse_brush_definition, BrushDefinition, Tip};
+use super::brush::{krita_brush_start, parse_brush_definition, BrushDefinition, Tip};
 use super::xml::{self, attributes, Text};
 use super::{malformed, png_text, too_large, KritaError};
 use base64::alphabet::STANDARD;
@@ -326,10 +326,10 @@ fn brush(text: String, bytes: bool) -> Result<Option<BrushDefinition>, KritaErro
         true => qt_utf8(&qt_base64(&text))?,
         false => text,
     };
-    if !krita_finds_brush(&text) {
+    let Some(start) = krita_brush_start(&text) else {
         return Ok(None);
-    }
-    parse_brush_definition(&text).map(Some)
+    };
+    parse_brush_definition(&text[start..]).map(Some)
 }
 
 /// Reads bytes as text as Qt 5's `QVariant::toString` does for a

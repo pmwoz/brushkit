@@ -112,35 +112,239 @@ pub enum MaskFalloff {
 
 const WHAT: &str = "brush_definition";
 
-/// Whether Krita finds a `<Brush>` in a `brush_definition` value. Krita
-/// parses the text with `QDomDocument::setContent` and takes the document's
-/// first child element named `Brush`. QDom keeps the elements it read before
-/// an error, so the text has a brush when its root opens as `<Brush>`. Before
-/// the root, QDom accepts only an XML declaration at the very start,
-/// processing instructions, comments, document types and XML whitespace. A
-/// leading U+FEFF fails it, though quick-xml skips one. quick-xml ends a
-/// document type early when a quoted value or a comment in it holds a `>`, so
-/// after a document type anything up to the root passes.
-pub(super) fn krita_finds_brush(text: &str) -> bool {
-    if text.starts_with('\u{feff}') {
-        return false;
-    }
-    let mut reader = Reader::from_str(text);
-    let mut at_start = true;
-    let mut after_doctype = false;
+/// Where the `<Brush>` that Krita finds in a `brush_definition` value starts,
+/// `None` when Krita finds none. Krita parses the text with
+/// `QDomDocument::setContent` and takes the document's first child element
+/// named `Brush`. QDom keeps the elements it read before an error, so the text
+/// has a brush when its root opens as `<Brush>`. This reads the text up to
+/// there as Qt 5's QDom does: an XML declaration only at the very start, then
+/// comments, processing instructions, document types and XML whitespace, then
+/// the root's start tag up to its `>` or `/`. The declarations inside a
+/// document type's internal subset are skipped up to their `>` and not
+/// checked.
+pub(super) fn krita_brush_start(text: &str) -> Option<usize> {
+    let mut s = Scan(text);
     loop {
-        match reader.read_event() {
-            Ok(Event::Eof) | Err(_) => return false,
-            Ok(Event::Start(e) | Event::Empty(e)) => return e.name().as_ref() == b"Brush",
-            Ok(Event::DocType(_)) => after_doctype = true,
-            Ok(_) if after_doctype => {}
-            Ok(Event::Decl(_)) if at_start => {}
-            Ok(Event::PI(_) | Event::Comment(_)) => {}
-            Ok(Event::Text(t)) if t.iter().all(|b| b" \t\r\n".contains(b)) => {}
-            _ => return false,
+        s.space();
+        let at_start = s.0.len() == text.len();
+        let read = if s.eat("<!--") {
+            s.comment()
+        } else if s.eat("<?") {
+            s.instruction(at_start)
+        } else if s.eat("<!DOCTYPE") {
+            s.doctype()
+        } else if s.eat("<") {
+            let start = text.len() - s.0.len() - 1;
+            return (s.name() == Some("Brush") && s.start_tag()).then_some(start);
+        } else {
+            false
+        };
+        if !read {
+            return None;
         }
-        at_start = false;
     }
+}
+
+/// The text not read yet.
+struct Scan<'a>(&'a str);
+
+impl<'a> Scan<'a> {
+    fn eat(&mut self, prefix: &str) -> bool {
+        self.0
+            .strip_prefix(prefix)
+            .map(|rest| self.0 = rest)
+            .is_some()
+    }
+
+    /// Skips XML whitespace and says whether there was any.
+    fn space(&mut self) -> bool {
+        let rest = self.0.trim_start_matches([' ', '\t', '\r', '\n']);
+        let skipped = rest.len() < self.0.len();
+        self.0 = rest;
+        skipped
+    }
+
+    /// Skips past the next `end` and returns the text before it.
+    fn until(&mut self, end: &str) -> Option<&'a str> {
+        let (before, rest) = self.0.split_once(end)?;
+        self.0 = rest;
+        Some(before)
+    }
+
+    fn name(&mut self) -> Option<&'a str> {
+        let (name, rest) = self.0.split_at(name_len(self.0));
+        self.0 = rest;
+        (!name.is_empty()).then_some(name)
+    }
+
+    fn quoted(&mut self) -> Option<&'a str> {
+        let quote = ['"', '\''].into_iter().find(|&q| self.0.starts_with(q))?;
+        self.0 = &self.0[1..];
+        self.until(if quote == '"' { "\"" } else { "'" })
+    }
+
+    /// An attribute's `=` and its value, which holds no `<` and only well
+    /// formed references. QDom reads an unknown entity as empty text.
+    fn attribute_value(&mut self) -> Option<&'a str> {
+        self.space();
+        if !self.eat("=") {
+            return None;
+        }
+        self.space();
+        let value = self.quoted()?;
+        let references = value.split('&').skip(1).all(|part| {
+            part.split_once(';')
+                .is_some_and(|(reference, _)| match reference.strip_prefix('#') {
+                    Some(hex) if hex.starts_with('x') => u32::from_str_radix(&hex[1..], 16).is_ok(),
+                    Some(decimal) => decimal.parse::<u32>().is_ok(),
+                    None => !reference.is_empty() && name_len(reference) == reference.len(),
+                })
+        });
+        (references && !value.contains('<')).then_some(value)
+    }
+
+    /// The rest of a comment after `<!--`, which holds no `--`.
+    fn comment(&mut self) -> bool {
+        self.until("--").is_some() && self.eat(">")
+    }
+
+    /// The rest of a processing instruction after `<?`, or of the XML
+    /// declaration when it is at the very start. QDom reads any text up to the
+    /// first `?>` after the target name.
+    fn instruction(&mut self, at_start: bool) -> bool {
+        match self.name() {
+            Some("xml") if at_start => self.declaration(),
+            Some(target) => !target.eq_ignore_ascii_case("xml") && self.until("?>").is_some(),
+            None => false,
+        }
+    }
+
+    /// The rest of `<?xml`: `version`, then `encoding` and `standalone` when
+    /// present, in that order, each after whitespace. `standalone` is `yes`
+    /// or `no`.
+    fn declaration(&mut self) -> bool {
+        const KEYS: [&str; 3] = ["version", "encoding", "standalone"];
+        let mut next = 0;
+        loop {
+            let spaced = self.space();
+            if self.eat("?>") {
+                return next > 0;
+            }
+            let Some(key) = self.name().filter(|_| spaced) else {
+                return false;
+            };
+            match KEYS.iter().position(|k| *k == key) {
+                Some(i) if i >= next && (next > 0 || i == 0) => next = i + 1,
+                _ => return false,
+            }
+            match self.attribute_value() {
+                Some(value) if key != "standalone" || value == "yes" || value == "no" => {}
+                _ => return false,
+            }
+        }
+    }
+
+    /// The rest of `<!DOCTYPE`: a name, a `SYSTEM` or `PUBLIC` id, an
+    /// internal subset.
+    fn doctype(&mut self) -> bool {
+        if !self.space() || self.name().is_none() {
+            return false;
+        }
+        if self.space() {
+            let literals = if self.eat("SYSTEM") {
+                1
+            } else if self.eat("PUBLIC") {
+                2
+            } else {
+                0
+            };
+            for _ in 0..literals {
+                if !self.space() || self.quoted().is_none() {
+                    return false;
+                }
+            }
+            self.space();
+        }
+        if self.eat("[") {
+            if !self.subset() {
+                return false;
+            }
+            self.space();
+        }
+        self.eat(">")
+    }
+
+    /// The rest of an internal subset after `[`, through its `]`.
+    fn subset(&mut self) -> bool {
+        loop {
+            self.space();
+            if self.eat("]") {
+                return true;
+            }
+            let read = if self.eat("<!--") {
+                self.comment()
+            } else if self.eat("<?") {
+                self.instruction(false)
+            } else if self.eat("%") {
+                self.name().is_some() && self.eat(";")
+            } else if self.eat("<!") {
+                ["ELEMENT", "ATTLIST", "ENTITY", "NOTATION"]
+                    .iter()
+                    .any(|keyword| self.eat(keyword))
+                    && self.markup_declaration()
+            } else {
+                false
+            };
+            if !read {
+                return false;
+            }
+        }
+    }
+
+    /// Skips the rest of a markup declaration through its `>`, which a quoted
+    /// value can hold.
+    fn markup_declaration(&mut self) -> bool {
+        loop {
+            match self.0.find(['>', '"', '\'']) {
+                Some(i) if self.0[i..].starts_with('>') => {
+                    self.0 = &self.0[i + 1..];
+                    return true;
+                }
+                Some(i) => {
+                    self.0 = &self.0[i..];
+                    if self.quoted().is_none() {
+                        return false;
+                    }
+                }
+                None => return false,
+            }
+        }
+    }
+
+    /// The attributes of the root's start tag, up to its `>` or `/`, where
+    /// QDom has made the element. QDom needs no whitespace between them.
+    fn start_tag(&mut self) -> bool {
+        loop {
+            self.space();
+            if self.0.starts_with(['>', '/']) {
+                return true;
+            }
+            if self.name().is_none() || self.attribute_value().is_none() {
+                return false;
+            }
+        }
+    }
+}
+
+/// The length of the XML name `text` starts with. Characters past ASCII
+/// count as letters or digits by their Unicode class.
+fn name_len(text: &str) -> usize {
+    text.char_indices()
+        .find(|&(i, c)| {
+            let start = c.is_alphabetic() || c == '_' || c == ':';
+            !(start || i > 0 && (c.is_alphanumeric() || c == '-' || c == '.'))
+        })
+        .map_or(text.len(), |(i, _)| i)
 }
 
 /// Parses a `brush_definition` value, such as a preset's own or the
