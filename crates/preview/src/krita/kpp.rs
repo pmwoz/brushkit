@@ -604,6 +604,9 @@ pub(super) mod tests {
             r#"<?xml version="1.0"encoding="UTF-8"?>"#,
             r#"<?XML version="1.0"?>"#,
             r#"<?xml version="<"?>"#,
+            r#"<?xml version="&#x+41;"?>"#,
+            r#"<?x="1"?>"#,
+            r#"<!DOCTYPE x PUBLIC "p'" "s">"#,
             "<!--a--b-->",
             "<!--a--->",
             "<??>",
@@ -613,11 +616,23 @@ pub(super) mod tests {
             "<!DOCTYPE x>junk",
             r#"<!DOCTYPE x><?xml version="1.0"?>"#,
             "<!DOCTYPE x [junk]>",
+            "<!--a\u{fffe}b-->",
+            "<?p a\u{ffff}b?>",
+            "<!DOCTYPE x [<!ELEMENT x <>]>",
+            r#"<!DOCTYPE x [<!ATTLIST x a CDATA "<">]>"#,
         ] {
             let text = format!("{prolog}{TIP}");
             assert_eq!(brush_of(&[&text]).unwrap(), None, "{text:?}");
         }
-        for attribute in ["a=1", "a=\"&\"", "a=\"<\"", "a=\"&#xZZ;\"", "a", "1a=\"x\""] {
+        for attribute in [
+            "a=1",
+            "a=\"&\"",
+            "a=\"<\"",
+            "a=\"&#xZZ;\"",
+            "a=\"&#+65;\"",
+            "a",
+            "1a=\"x\"",
+        ] {
             let text = format!(r#"<Brush type="png_brush" filename="tip.png" {attribute}/>"#);
             assert_eq!(brush_of(&[&text]).unwrap(), None, "{text:?}");
         }
@@ -638,10 +653,12 @@ pub(super) mod tests {
             "<!DOCTYPE x [<!-- > -->]>",
             "<!DOCTYPE x SYSTEM 'a>b'>",
             r#"<!DOCTYPE x [<!ENTITY e "<">]>"#,
+            r#"<!DOCTYPE x [<!ENTITY e SYSTEM "<"> <!ATTLIST x a CDATA "&amp;>">]>"#,
             r#"<!DOCTYPE x PUBLIC "p<" "s">"#,
             "<!DOCTYPE x [<?p a>b?>]>",
             "<!DOCTYPE a><!DOCTYPE b>",
             r#"<?xml version = 'abc' encoding="" standalone="no" ?>"#,
+            r#"<?xml version="1.0" standalone="&#x79;es"?>"#,
             "<?xml-stylesheet?><?x?b?><!---a-->",
         ] {
             let text = format!("{doctype}{TIP}");

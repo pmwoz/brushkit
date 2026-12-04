@@ -4,6 +4,7 @@
 
 use super::xml::{self, attributes};
 use super::{malformed, too_large, KritaError, MAX_PRESET_XML_BYTES};
+use quick_xml::escape::resolve_predefined_entity;
 use quick_xml::events::Event;
 use quick_xml::Reader;
 use std::collections::BTreeMap;
@@ -119,10 +120,15 @@ const WHAT: &str = "brush_definition";
 /// but does not check the declarations inside a document type's internal
 /// subset.
 pub(super) fn krita_brush_start(text: &str) -> Option<usize> {
-    let mut s = Scan(text);
+    // Qt's XML reader takes U+FFFE and U+FFFF as the end of its input.
+    let text = text
+        .split(['\u{fffe}', '\u{ffff}'])
+        .next()
+        .unwrap_or_default();
+    let mut s = Scan { rest: text };
     loop {
         s.space();
-        let at_start = s.0.len() == text.len();
+        let at_start = s.rest.len() == text.len();
         let read = if s.eat("<!--") {
             s.comment()
         } else if s.eat("<?") {
@@ -130,7 +136,7 @@ pub(super) fn krita_brush_start(text: &str) -> Option<usize> {
         } else if s.eat("<!DOCTYPE") {
             s.doctype()
         } else if s.eat("<") {
-            let start = text.len() - s.0.len() - 1;
+            let start = text.len() - s.rest.len() - 1;
             return (s.name() == Some("Brush") && s.start_tag()).then_some(start);
         } else {
             false
@@ -141,39 +147,51 @@ pub(super) fn krita_brush_start(text: &str) -> Option<usize> {
     }
 }
 
-struct Scan<'a>(&'a str);
+struct Scan<'a> {
+    rest: &'a str,
+}
 
 impl<'a> Scan<'a> {
     fn eat(&mut self, prefix: &str) -> bool {
-        self.0
+        self.rest
             .strip_prefix(prefix)
-            .map(|rest| self.0 = rest)
+            .map(|rest| self.rest = rest)
             .is_some()
     }
 
     fn space(&mut self) -> bool {
-        let rest = self.0.trim_start_matches([' ', '\t', '\r', '\n']);
-        let skipped = rest.len() < self.0.len();
-        self.0 = rest;
+        let rest = self.rest.trim_start_matches([' ', '\t', '\r', '\n']);
+        let skipped = rest.len() < self.rest.len();
+        self.rest = rest;
         skipped
     }
 
     fn until(&mut self, end: &str) -> Option<&'a str> {
-        let (before, rest) = self.0.split_once(end)?;
-        self.0 = rest;
+        let (before, rest) = self.rest.split_once(end)?;
+        self.rest = rest;
         Some(before)
     }
 
     fn name(&mut self) -> Option<&'a str> {
-        let (name, rest) = self.0.split_at(name_len(self.0));
-        self.0 = rest;
+        let (name, rest) = self.rest.split_at(name_len(self.rest));
+        self.rest = rest;
         (!name.is_empty()).then_some(name)
     }
 
     fn quoted(&mut self) -> Option<&'a str> {
-        let quote = ['"', '\''].into_iter().find(|&q| self.0.starts_with(q))?;
-        self.0 = &self.0[1..];
+        let quote = ['"', '\'']
+            .into_iter()
+            .find(|&q| self.rest.starts_with(q))?;
+        self.rest = &self.rest[1..];
         self.until(if quote == '"' { "\"" } else { "'" })
+    }
+
+    /// Reads `read` or leaves the text as it was.
+    fn optional(&mut self, read: impl FnOnce(&mut Self) -> bool) {
+        let rest = self.rest;
+        if !read(self) {
+            self.rest = rest;
+        }
     }
 
     /// QDom reads an unknown entity as empty text.
@@ -183,16 +201,7 @@ impl<'a> Scan<'a> {
             return None;
         }
         self.space();
-        let value = self.quoted()?;
-        let references = value.split('&').skip(1).all(|part| {
-            part.split_once(';')
-                .is_some_and(|(reference, _)| match reference.strip_prefix('#') {
-                    Some(hex) if hex.starts_with('x') => u32::from_str_radix(&hex[1..], 16).is_ok(),
-                    Some(decimal) => decimal.parse::<u32>().is_ok(),
-                    None => !reference.is_empty() && name_len(reference) == reference.len(),
-                })
-        });
-        (references && !value.contains('<')).then_some(value)
+        self.quoted().filter(|value| well_formed(value))
     }
 
     fn comment(&mut self) -> bool {
@@ -202,31 +211,31 @@ impl<'a> Scan<'a> {
     fn instruction(&mut self, at_start: bool) -> bool {
         match self.name() {
             Some("xml") if at_start => self.declaration(),
-            Some(target) => !target.eq_ignore_ascii_case("xml") && self.until("?>").is_some(),
+            Some(target) => {
+                !target.eq_ignore_ascii_case("xml")
+                    && (self.rest.starts_with('?') || self.space())
+                    && self.until("?>").is_some()
+            }
             None => false,
         }
     }
 
     fn declaration(&mut self) -> bool {
-        const KEYS: [&str; 3] = ["version", "encoding", "standalone"];
-        let mut next = 0;
-        loop {
-            let spaced = self.space();
-            if self.eat("?>") {
-                return next > 0;
-            }
-            let Some(key) = self.name().filter(|_| spaced) else {
-                return false;
-            };
-            match KEYS.iter().position(|k| *k == key) {
-                Some(i) if i >= next && (next > 0 || i == 0) => next = i + 1,
-                _ => return false,
-            }
-            match self.attribute_value() {
-                Some(value) if key != "standalone" || value == "yes" || value == "no" => {}
-                _ => return false,
-            }
+        if !self.pseudo_attribute("version", |_| true) {
+            return false;
         }
+        self.optional(|s| s.pseudo_attribute("encoding", |_| true));
+        self.optional(|s| {
+            s.pseudo_attribute("standalone", |value| {
+                matches!(expanded(value).as_str(), "yes" | "no")
+            })
+        });
+        self.space();
+        self.eat("?>")
+    }
+
+    fn pseudo_attribute(&mut self, key: &str, valid: impl FnOnce(&str) -> bool) -> bool {
+        self.space() && self.eat(key) && self.attribute_value().is_some_and(valid)
     }
 
     fn doctype(&mut self) -> bool {
@@ -234,17 +243,20 @@ impl<'a> Scan<'a> {
             return false;
         }
         if self.space() {
-            let literals = if self.eat("SYSTEM") {
-                1
+            let id = if self.eat("SYSTEM") {
+                self.space() && self.quoted().is_some()
             } else if self.eat("PUBLIC") {
-                2
+                self.space()
+                    && self
+                        .quoted()
+                        .is_some_and(|public| !public.contains(['"', '\'']))
+                    && self.space()
+                    && self.quoted().is_some()
             } else {
-                0
+                true
             };
-            for _ in 0..literals {
-                if !self.space() || self.quoted().is_none() {
-                    return false;
-                }
+            if !id {
+                return false;
             }
             self.space();
         }
@@ -269,11 +281,13 @@ impl<'a> Scan<'a> {
                 self.instruction(false)
             } else if self.eat("%") {
                 self.name().is_some() && self.eat(";")
+            } else if self.eat("<!ATTLIST") {
+                self.markup_declaration(true)
             } else if self.eat("<!") {
-                ["ELEMENT", "ATTLIST", "ENTITY", "NOTATION"]
+                ["ELEMENT", "ENTITY", "NOTATION"]
                     .iter()
                     .any(|keyword| self.eat(keyword))
-                    && self.markup_declaration()
+                    && self.markup_declaration(false)
             } else {
                 false
             };
@@ -283,20 +297,20 @@ impl<'a> Scan<'a> {
         }
     }
 
-    fn markup_declaration(&mut self) -> bool {
+    /// The quoted values of an attribute list are attribute values. Those of
+    /// the other declarations may hold `<`.
+    fn markup_declaration(&mut self, attribute_list: bool) -> bool {
         loop {
-            match self.0.find(['>', '"', '\'']) {
-                Some(i) if self.0[i..].starts_with('>') => {
-                    self.0 = &self.0[i + 1..];
-                    return true;
-                }
-                Some(i) => {
-                    self.0 = &self.0[i..];
-                    if self.quoted().is_none() {
-                        return false;
-                    }
-                }
-                None => return false,
+            let Some(i) = self.rest.find(['>', '<', '"', '\'']) else {
+                return false;
+            };
+            self.rest = &self.rest[i..];
+            if self.eat(">") {
+                return true;
+            }
+            let quoted = self.quoted();
+            if !quoted.is_some_and(|value| !attribute_list || well_formed(value)) {
+                return false;
             }
         }
     }
@@ -306,7 +320,7 @@ impl<'a> Scan<'a> {
     fn start_tag(&mut self) -> bool {
         loop {
             self.space();
-            if self.0.starts_with(['>', '/']) {
+            if self.rest.starts_with(['>', '/']) {
                 return true;
             }
             if self.name().is_none() || self.attribute_value().is_none() {
@@ -323,6 +337,47 @@ fn name_len(text: &str) -> usize {
             !(start || i > 0 && (c.is_alphanumeric() || c == '-' || c == '.'))
         })
         .map_or(text.len(), |(i, _)| i)
+}
+
+/// Whether an attribute value holds no `<` and only well formed references.
+fn well_formed(value: &str) -> bool {
+    !value.contains('<')
+        && value.split('&').skip(1).all(|part| {
+            part.split_once(';')
+                .is_some_and(|(reference, _)| match reference.starts_with('#') {
+                    true => char_reference(reference).is_some(),
+                    false => !reference.is_empty() && name_len(reference) == reference.len(),
+                })
+        })
+}
+
+/// The code point of a `#` reference, which QDom reads only from ASCII digits
+/// that fit 32 bits.
+fn char_reference(reference: &str) -> Option<u32> {
+    let (digits, radix) = match reference.strip_prefix("#x") {
+        Some(hex) => (hex, 16),
+        None => (reference.strip_prefix('#')?, 10),
+    };
+    match digits.chars().all(|c| c.is_digit(radix)) {
+        true => u32::from_str_radix(digits, radix).ok(),
+        false => None,
+    }
+}
+
+/// An attribute value that [`Scan::attribute_value`] checked, with its
+/// references replaced.
+fn expanded(value: &str) -> String {
+    let mut parts = value.split('&');
+    let mut text = parts.next().unwrap_or_default().to_string();
+    for part in parts {
+        let (reference, rest) = part.split_once(';').unwrap_or_default();
+        match char_reference(reference) {
+            Some(code) => text.extend(char::from_u32(code)),
+            None => text.push_str(resolve_predefined_entity(reference).unwrap_or_default()),
+        }
+        text.push_str(rest);
+    }
+    text
 }
 
 /// Parses a `brush_definition` value, such as a preset's own or the
