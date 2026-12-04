@@ -589,6 +589,7 @@ pub(super) mod tests {
             format!(" <?xml version=\"1.0\"?>{TIP}"),
             format!("<!--c{TIP}"),
             "<Brush filename=\"tip.png\"".into(),
+            r#"<!DOCTYPE x [<!ENTITY e "v">]><Brush type="png_brush" filename="&e;" b/>"#.into(),
         ] {
             assert_eq!(brush_of(&[&text]).unwrap(), None, "{text:?}");
         }
@@ -757,6 +758,7 @@ pub(super) mod tests {
     }
 
     /// Krita reads the second text as no brush and the others as a brush.
+    /// The sixth reads a mask of diameter 9 from the entity.
     #[test]
     fn a_declared_entity_in_a_brush_fails() {
         for text in [
@@ -765,6 +767,10 @@ pub(super) mod tests {
             r#"<!DOCTYPE x [<!ENTITY e "v">]><Brush type="auto_brush">&e;<MaskGenerator diameter="5"/></Brush>"#,
             r#"<!DOCTYPE x [<!ENTITY e "v">]><Brush type="auto_brush"><MaskGenerator diameter="5"/>&e;</Brush>"#,
             r#"<!DOCTYPE x [<!ENTITY e "v">]><Brush type="png_brush" filename="tip.png"><x a="&e;"/></Brush>"#,
+            r#"<!DOCTYPE x [<!ENTITY e "<MaskGenerator diameter='9'/>">]><Brush type="auto_brush">&e;]]></Brush>"#,
+            r#"<!DOCTYPE x [<!ENTITY e "v">]><Brush type="auto_brush">&e; &<MaskGenerator diameter="5"/></Brush>"#,
+            r#"<!DOCTYPE x [<!ENTITY e "v">]><Brush type="auto_brush"><x a="&e;" b></Brush>"#,
+            r#"<!DOCTYPE x [<!ENTITY e "v">]><Brush type="auto_brush"><MaskGenerator a="&e;<"/></Brush>"#,
         ] {
             assert!(
                 matches!(brush_both_ways(text), Err(KritaError::Malformed(_))),

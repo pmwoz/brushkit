@@ -197,13 +197,27 @@ impl<'a> Scan<'a> {
     }
 
     fn attribute_value(&mut self) -> Option<&'a str> {
+        self.quoted_value()
+            .filter(|value| !value.contains('<') && bad_reference(value).is_none())
+    }
+
+    fn quoted_value(&mut self) -> Option<&'a str> {
         self.space();
         if !self.eat("=") {
             return None;
         }
         self.space();
         self.quoted()
-            .filter(|value| !value.contains('<') && valid_references(value))
+    }
+
+    /// `text` with its references read, or `None` when QDom fails on `stop`
+    /// or on an `&` that starts no reference. QDom reads the references
+    /// before that point, so a declared entity there fails.
+    fn read(&self, text: &str, stop: &str) -> Result<Option<String>, KritaError> {
+        let end = text.find(stop).unwrap_or(text.len());
+        let end = bad_reference(&text[..end]).unwrap_or(end);
+        let read = self.expanded(&text[..end])?;
+        Ok((end == text.len()).then_some(read))
     }
 
     /// A checked value with its references read as QDom reads them. An
@@ -347,7 +361,7 @@ impl<'a> Scan<'a> {
             }
             let quoted = self.quoted();
             if !quoted.is_some_and(|value| {
-                !attribute_list || !value.contains('<') && valid_references(value)
+                !attribute_list || !value.contains('<') && bad_reference(value).is_none()
             }) {
                 return false;
             }
@@ -358,25 +372,23 @@ impl<'a> Scan<'a> {
     /// the element, or `None` when QDom fails first. QDom needs no whitespace
     /// between attributes and keeps the last of a repeated one.
     fn start_tag(&mut self) -> Result<Option<BTreeMap<String, String>>, KritaError> {
-        let mut attributes = Vec::new();
+        let mut attributes = BTreeMap::new();
         loop {
             self.space();
             if self.rest.starts_with(['>', '/']) {
-                break;
+                return Ok(Some(attributes));
             }
             let Some(name) = self.name() else {
                 return Ok(None);
             };
-            let Some(value) = self.attribute_value() else {
+            let Some(value) = self.quoted_value() else {
                 return Ok(None);
             };
-            attributes.push((name, value));
+            let Some(value) = self.read(value, "<")? else {
+                return Ok(None);
+            };
+            attributes.insert(name.to_string(), value);
         }
-        attributes
-            .into_iter()
-            .map(|(name, value)| Ok((name.to_string(), self.expanded(value)?)))
-            .collect::<Result<_, _>>()
-            .map(Some)
     }
 
     fn brush(&mut self) -> Result<Option<BrushDefinition>, KritaError> {
@@ -384,7 +396,20 @@ impl<'a> Scan<'a> {
         if self.name() != Some("Brush") {
             return Ok(None);
         }
-        let Some(attributes) = self.start_tag()? else {
+        // Without its start tag Krita reads no brush, whatever entities the
+        // tag refers to before it fails.
+        let tag = self.rest;
+        let completes = loop {
+            self.space();
+            if self.rest.starts_with(['>', '/']) {
+                break true;
+            }
+            if self.name().is_none() || self.attribute_value().is_none() {
+                break false;
+            }
+        };
+        self.rest = tag;
+        let Some(attributes) = completes.then(|| self.start_tag()).transpose()?.flatten() else {
             return Ok(None);
         };
         let len = root.len() + 1;
@@ -400,13 +425,12 @@ impl<'a> Scan<'a> {
         if !self.eat(">") {
             return Ok(None);
         }
-        let mut open: Vec<u32> = Vec::new();
+        let mut open_name_starts: Vec<u32> = Vec::new();
         loop {
             let text = self.rest.split('<').next().unwrap_or_default();
-            if text.contains("]]>") || !valid_references(text) {
+            if self.read(text, "]]>")?.is_none() {
                 break;
             }
-            self.expanded(text)?;
             self.rest = &self.rest[text.len()..];
             let read = if self.rest.is_empty() {
                 false
@@ -417,7 +441,7 @@ impl<'a> Scan<'a> {
             } else if self.eat("<?") {
                 self.instruction(false)
             } else if self.eat("</") {
-                let parent = open.last().map_or("Brush", |&at| {
+                let parent = open_name_starts.last().map_or("Brush", |&at| {
                     let name = &root[at as usize..];
                     &name[..name_len(name)]
                 });
@@ -425,25 +449,26 @@ impl<'a> Scan<'a> {
                     self.space();
                     self.eat(">")
                 };
-                if closed && open.pop().is_none() {
+                if closed && open_name_starts.pop().is_none() {
                     break;
                 }
                 closed
             } else {
                 self.eat("<");
-                let at = (root.len() - self.rest.len()) as u32;
+                let at = u32::try_from(root.len() - self.rest.len())
+                    .map_err(|_| too_large(WHAT, root.len(), MAX_PRESET_XML_BYTES))?;
                 let Some(name) = self.name() else {
                     break;
                 };
                 let Some(attributes) = self.start_tag()? else {
                     break;
                 };
-                if open.is_empty() && name == "MaskGenerator" && generator.is_none() {
+                if open_name_starts.is_empty() && name == "MaskGenerator" && generator.is_none() {
                     generator = Some(attributes);
                 }
                 let opened = self.eat(">");
                 if opened {
-                    open.push(at);
+                    open_name_starts.push(at);
                 }
                 opened || self.eat("/>")
             };
@@ -480,13 +505,15 @@ fn name_len(text: &str) -> usize {
         .map_or(text.len(), |(i, _)| i)
 }
 
-fn valid_references(text: &str) -> bool {
-    text.split('&').skip(1).all(|part| {
-        part.split_once(';')
-            .is_some_and(|(reference, _)| match reference.starts_with('#') {
+/// Where the first `&` of `text` that starts no reference is.
+fn bad_reference(text: &str) -> Option<usize> {
+    text.match_indices('&').map(|(i, _)| i).find(|&i| {
+        !text[i + 1..].split_once(';').is_some_and(|(reference, _)| {
+            match reference.starts_with('#') {
                 true => char_reference(reference).is_some(),
                 false => !reference.is_empty() && name_len(reference) == reference.len(),
-            })
+            }
+        })
     })
 }
 
@@ -510,9 +537,9 @@ fn char_reference(reference: &str) -> Option<u32> {
 /// attributes and a `<MaskGenerator>` whose start tag completed. A repeated
 /// attribute keeps its last value and an unknown entity reads as empty text.
 /// A text in which Krita finds no brush is [`KritaError::Malformed`], and so
-/// is one that refers to an entity its document type declares in a start tag
-/// that QDom completes or in character data that ends before QDom's first
-/// error. A `text` over [`MAX_PRESET_XML_BYTES`] is [`KritaError::TooLarge`].
+/// is one that refers to an entity its document type declares before QDom's
+/// first error. A `text` over [`MAX_PRESET_XML_BYTES`] is
+/// [`KritaError::TooLarge`].
 pub fn parse_brush_definition(text: &str) -> Result<BrushDefinition, KritaError> {
     if text.len() > MAX_PRESET_XML_BYTES {
         return Err(too_large(WHAT, text.len(), MAX_PRESET_XML_BYTES));
