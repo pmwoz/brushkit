@@ -198,7 +198,7 @@ impl<'a> Scan<'a> {
 
     fn attribute_value(&mut self) -> Option<&'a str> {
         self.quoted_value()
-            .filter(|value| !value.contains('<') && bad_reference(value).is_none())
+            .filter(|value| !value.contains('<') && first_bad_reference(value).is_none())
     }
 
     fn quoted_value(&mut self) -> Option<&'a str> {
@@ -215,7 +215,7 @@ impl<'a> Scan<'a> {
     /// before that point, so a declared entity there fails.
     fn read(&self, text: &str, stop: &str) -> Result<Option<String>, KritaError> {
         let end = text.find(stop).unwrap_or(text.len());
-        let end = bad_reference(&text[..end]).unwrap_or(end);
+        let end = first_bad_reference(&text[..end]).unwrap_or(end);
         let read = self.expanded(&text[..end])?;
         Ok((end == text.len()).then_some(read))
     }
@@ -361,11 +361,26 @@ impl<'a> Scan<'a> {
             }
             let quoted = self.quoted();
             if !quoted.is_some_and(|value| {
-                !attribute_list || !value.contains('<') && bad_reference(value).is_none()
+                !attribute_list || !value.contains('<') && first_bad_reference(value).is_none()
             }) {
                 return false;
             }
         }
+    }
+
+    fn start_tag_completes(&mut self) -> bool {
+        let tag = self.rest;
+        let completes = loop {
+            self.space();
+            if self.rest.starts_with(['>', '/']) {
+                break true;
+            }
+            if self.name().is_none() || self.attribute_value().is_none() {
+                break false;
+            }
+        };
+        self.rest = tag;
+        completes
     }
 
     /// The attributes of a start tag up to its `>` or `/`, where QDom has made
@@ -396,18 +411,10 @@ impl<'a> Scan<'a> {
         if self.name() != Some("Brush") {
             return Ok(None);
         }
-        let tag = self.rest;
-        let completes = loop {
-            self.space();
-            if self.rest.starts_with(['>', '/']) {
-                break true;
-            }
-            if self.name().is_none() || self.attribute_value().is_none() {
-                break false;
-            }
-        };
-        self.rest = tag;
-        let Some(attributes) = completes.then(|| self.start_tag()).transpose()?.flatten() else {
+        if !self.start_tag_completes() {
+            return Ok(None);
+        }
+        let Some(attributes) = self.start_tag()? else {
             return Ok(None);
         };
         let len = root.len() + 1;
@@ -503,7 +510,7 @@ fn name_len(text: &str) -> usize {
         .map_or(text.len(), |(i, _)| i)
 }
 
-fn bad_reference(text: &str) -> Option<usize> {
+fn first_bad_reference(text: &str) -> Option<usize> {
     text.match_indices('&').map(|(i, _)| i).find(|&i| {
         !text[i + 1..].split_once(';').is_some_and(|(reference, _)| {
             match reference.starts_with('#') {
