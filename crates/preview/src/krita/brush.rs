@@ -186,7 +186,6 @@ impl<'a> Scan<'a> {
         self.until(if quote == '"' { "\"" } else { "'" })
     }
 
-    /// Reads `read` or leaves the text as it was.
     fn optional(&mut self, read: impl FnOnce(&mut Self) -> bool) {
         let rest = self.rest;
         if !read(self) {
@@ -339,7 +338,6 @@ fn name_len(text: &str) -> usize {
         .map_or(text.len(), |(i, _)| i)
 }
 
-/// Whether an attribute value holds no `<` and only well formed references.
 fn well_formed(value: &str) -> bool {
     !value.contains('<')
         && value.split('&').skip(1).all(|part| {
@@ -351,8 +349,8 @@ fn well_formed(value: &str) -> bool {
         })
 }
 
-/// The code point of a `#` reference, which QDom reads only from ASCII digits
-/// that fit 32 bits.
+/// QDom reads a `#` reference only from ASCII digits that fit 32 bits.
+/// `from_str_radix` alone also takes a leading `+`.
 fn char_reference(reference: &str) -> Option<u32> {
     let (digits, radix) = match reference.strip_prefix("#x") {
         Some(hex) => (hex, 16),
@@ -364,8 +362,6 @@ fn char_reference(reference: &str) -> Option<u32> {
     }
 }
 
-/// An attribute value that [`Scan::attribute_value`] checked, with its
-/// references replaced.
 fn expanded(value: &str) -> String {
     let mut parts = value.split('&');
     let mut text = parts.next().unwrap_or_default().to_string();
