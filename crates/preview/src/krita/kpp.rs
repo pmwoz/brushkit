@@ -595,8 +595,6 @@ pub(super) mod tests {
         ] {
             assert_eq!(brush_of(&[&text]).unwrap(), None, "{text:?}");
         }
-        // Text QDom rejects before the root, and a `<Brush` start tag that
-        // never opens.
         for prolog in [
             r#"<?xml version="1.0" standalone="maybe"?>"#,
             r#"<?xml version="1.0" foo="x"?>"#,

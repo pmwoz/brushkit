@@ -112,16 +112,12 @@ pub enum MaskFalloff {
 
 const WHAT: &str = "brush_definition";
 
-/// Where the `<Brush>` that Krita finds in a `brush_definition` value starts,
-/// `None` when Krita finds none. Krita parses the text with
-/// `QDomDocument::setContent` and takes the document's first child element
-/// named `Brush`. QDom keeps the elements it read before an error, so the text
-/// has a brush when its root opens as `<Brush>`. This reads the text up to
-/// there as Qt 5's QDom does: an XML declaration only at the very start, then
-/// comments, processing instructions, document types and XML whitespace, then
-/// the root's start tag up to its `>` or `/`. The declarations inside a
-/// document type's internal subset are skipped up to their `>` and not
-/// checked.
+/// Krita parses a `brush_definition` value with `QDomDocument::setContent`
+/// and takes the document's first child element named `Brush`. QDom keeps the
+/// elements it read before an error, so the text has a brush when its root
+/// opens as `<Brush>`. This reads the text up to there as Qt 5's QDom does,
+/// but does not check the declarations inside a document type's internal
+/// subset.
 pub(super) fn krita_brush_start(text: &str) -> Option<usize> {
     let mut s = Scan(text);
     loop {
@@ -145,7 +141,6 @@ pub(super) fn krita_brush_start(text: &str) -> Option<usize> {
     }
 }
 
-/// The text not read yet.
 struct Scan<'a>(&'a str);
 
 impl<'a> Scan<'a> {
@@ -156,7 +151,6 @@ impl<'a> Scan<'a> {
             .is_some()
     }
 
-    /// Skips XML whitespace and says whether there was any.
     fn space(&mut self) -> bool {
         let rest = self.0.trim_start_matches([' ', '\t', '\r', '\n']);
         let skipped = rest.len() < self.0.len();
@@ -164,7 +158,6 @@ impl<'a> Scan<'a> {
         skipped
     }
 
-    /// Skips past the next `end` and returns the text before it.
     fn until(&mut self, end: &str) -> Option<&'a str> {
         let (before, rest) = self.0.split_once(end)?;
         self.0 = rest;
@@ -183,8 +176,7 @@ impl<'a> Scan<'a> {
         self.until(if quote == '"' { "\"" } else { "'" })
     }
 
-    /// An attribute's `=` and its value, which holds no `<` and only well
-    /// formed references. QDom reads an unknown entity as empty text.
+    /// QDom reads an unknown entity as empty text.
     fn attribute_value(&mut self) -> Option<&'a str> {
         self.space();
         if !self.eat("=") {
@@ -203,14 +195,10 @@ impl<'a> Scan<'a> {
         (references && !value.contains('<')).then_some(value)
     }
 
-    /// The rest of a comment after `<!--`, which holds no `--`.
     fn comment(&mut self) -> bool {
         self.until("--").is_some() && self.eat(">")
     }
 
-    /// The rest of a processing instruction after `<?`, or of the XML
-    /// declaration when it is at the very start. QDom reads any text up to the
-    /// first `?>` after the target name.
     fn instruction(&mut self, at_start: bool) -> bool {
         match self.name() {
             Some("xml") if at_start => self.declaration(),
@@ -219,9 +207,6 @@ impl<'a> Scan<'a> {
         }
     }
 
-    /// The rest of `<?xml`: `version`, then `encoding` and `standalone` when
-    /// present, in that order, each after whitespace. `standalone` is `yes`
-    /// or `no`.
     fn declaration(&mut self) -> bool {
         const KEYS: [&str; 3] = ["version", "encoding", "standalone"];
         let mut next = 0;
@@ -244,8 +229,6 @@ impl<'a> Scan<'a> {
         }
     }
 
-    /// The rest of `<!DOCTYPE`: a name, a `SYSTEM` or `PUBLIC` id, an
-    /// internal subset.
     fn doctype(&mut self) -> bool {
         if !self.space() || self.name().is_none() {
             return false;
@@ -274,7 +257,6 @@ impl<'a> Scan<'a> {
         self.eat(">")
     }
 
-    /// The rest of an internal subset after `[`, through its `]`.
     fn subset(&mut self) -> bool {
         loop {
             self.space();
@@ -301,8 +283,6 @@ impl<'a> Scan<'a> {
         }
     }
 
-    /// Skips the rest of a markup declaration through its `>`, which a quoted
-    /// value can hold.
     fn markup_declaration(&mut self) -> bool {
         loop {
             match self.0.find(['>', '"', '\'']) {
@@ -321,8 +301,8 @@ impl<'a> Scan<'a> {
         }
     }
 
-    /// The attributes of the root's start tag, up to its `>` or `/`, where
-    /// QDom has made the element. QDom needs no whitespace between them.
+    /// QDom has made the element at the start tag's `>` or `/`, and needs no
+    /// whitespace between attributes.
     fn start_tag(&mut self) -> bool {
         loop {
             self.space();
@@ -336,8 +316,6 @@ impl<'a> Scan<'a> {
     }
 }
 
-/// The length of the XML name `text` starts with. Characters past ASCII
-/// count as letters or digits by their Unicode class.
 fn name_len(text: &str) -> usize {
     text.char_indices()
         .find(|&(i, c)| {
