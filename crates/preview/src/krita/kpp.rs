@@ -321,8 +321,6 @@ fn parse_preset(xml: &str, version: KppVersion) -> Result<Parts, KritaError> {
     })
 }
 
-/// The brush Krita reads from a `brush_definition` param, `None` when it
-/// finds no `<Brush>` in the text.
 fn brush(text: String, bytes: bool) -> Result<Option<BrushDefinition>, KritaError> {
     let text = match bytes {
         true => qt_utf8(&qt_base64(&text))?,
@@ -558,9 +556,8 @@ pub(super) mod tests {
         }
     }
 
-    /// The preset's brush when its `brush_definition` params hold `values`,
-    /// each as a `string` param. A `.kpp`'s `zTXt` text is Latin-1, so each
-    /// character past ASCII is written as a character reference.
+    /// A `.kpp`'s `zTXt` text is Latin-1, so each character past ASCII is
+    /// written as a character reference.
     fn brush_of(values: &[&str]) -> Result<Option<BrushDefinition>, KritaError> {
         let escape = |c: char| match c {
             '&' => "&amp;".to_string(),
