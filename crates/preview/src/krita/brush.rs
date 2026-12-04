@@ -396,8 +396,6 @@ impl<'a> Scan<'a> {
         if self.name() != Some("Brush") {
             return Ok(None);
         }
-        // Without its start tag Krita reads no brush, whatever entities the
-        // tag refers to before it fails.
         let tag = self.rest;
         let completes = loop {
             self.space();
@@ -505,7 +503,6 @@ fn name_len(text: &str) -> usize {
         .map_or(text.len(), |(i, _)| i)
 }
 
-/// Where the first `&` of `text` that starts no reference is.
 fn bad_reference(text: &str) -> Option<usize> {
     text.match_indices('&').map(|(i, _)| i).find(|&i| {
         !text[i + 1..].split_once(';').is_some_and(|(reference, _)| {
@@ -537,9 +534,9 @@ fn char_reference(reference: &str) -> Option<u32> {
 /// attributes and a `<MaskGenerator>` whose start tag completed. A repeated
 /// attribute keeps its last value and an unknown entity reads as empty text.
 /// A text in which Krita finds no brush is [`KritaError::Malformed`], and so
-/// is one that refers to an entity its document type declares before QDom's
-/// first error. A `text` over [`MAX_PRESET_XML_BYTES`] is
-/// [`KritaError::TooLarge`].
+/// is one whose start tags or character data refer to an entity its document
+/// type declares before QDom's first error. A `text` over
+/// [`MAX_PRESET_XML_BYTES`] is [`KritaError::TooLarge`].
 pub fn parse_brush_definition(text: &str) -> Result<BrushDefinition, KritaError> {
     if text.len() > MAX_PRESET_XML_BYTES {
         return Err(too_large(WHAT, text.len(), MAX_PRESET_XML_BYTES));
