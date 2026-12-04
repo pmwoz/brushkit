@@ -1,7 +1,7 @@
 //! Krita presets, `.kpp`: a PNG whose image is the thumbnail and whose text
 //! chunks carry the preset.
 
-use super::brush::{krita_finds_brush, parse_brush_definition, BrushDefinition, Tip};
+use super::brush::{krita_brush_start, parse_brush_definition, BrushDefinition, Tip};
 use super::xml::{self, attributes, Text};
 use super::{malformed, png_text, too_large, KritaError};
 use base64::alphabet::STANDARD;
@@ -326,10 +326,10 @@ fn brush(text: String, bytes: bool) -> Result<Option<BrushDefinition>, KritaErro
         true => qt_utf8(&qt_base64(&text))?,
         false => text,
     };
-    if !krita_finds_brush(&text) {
+    let Some(start) = krita_brush_start(&text) else {
         return Ok(None);
-    }
-    parse_brush_definition(&text).map(Some)
+    };
+    parse_brush_definition(&text[start..]).map(Some)
 }
 
 /// Reads bytes as text as Qt 5's `QVariant::toString` does for a
@@ -595,6 +595,47 @@ pub(super) mod tests {
         ] {
             assert_eq!(brush_of(&[&text]).unwrap(), None, "{text:?}");
         }
+        for prolog in [
+            r#"<?xml version="1.0" standalone="maybe"?>"#,
+            r#"<?xml version="1.0" foo="x"?>"#,
+            r#"<?xml encoding="UTF-8"?>"#,
+            "<?xml?>",
+            r#"<?xml version="1.0" standalone="yes" encoding="UTF-8"?>"#,
+            r#"<?xml version="1.0"encoding="UTF-8"?>"#,
+            r#"<?XML version="1.0"?>"#,
+            r#"<?xml version="<"?>"#,
+            r#"<?xml version="&#x+41;"?>"#,
+            r#"<?x="1"?>"#,
+            r#"<!DOCTYPE x PUBLIC "p'" "s">"#,
+            "<!--a--b-->",
+            "<!--a--->",
+            "<??>",
+            "<? x?>",
+            "<!doctype x>",
+            "<!DOCTYPE x SYSTEM>",
+            "<!DOCTYPE x>junk",
+            r#"<!DOCTYPE x><?xml version="1.0"?>"#,
+            "<!DOCTYPE x [junk]>",
+            "<!--a\u{fffe}b-->",
+            "<?p a\u{ffff}b?>",
+            "<!DOCTYPE x [<!ELEMENT x <>]>",
+            r#"<!DOCTYPE x [<!ATTLIST x a CDATA "<">]>"#,
+        ] {
+            let text = format!("{prolog}{TIP}");
+            assert_eq!(brush_of(&[&text]).unwrap(), None, "{text:?}");
+        }
+        for attribute in [
+            "a=1",
+            "a=\"&\"",
+            "a=\"<\"",
+            "a=\"&#xZZ;\"",
+            "a=\"&#+65;\"",
+            "a",
+            "1a=\"x\"",
+        ] {
+            let text = format!(r#"<Brush type="png_brush" filename="tip.png" {attribute}/>"#);
+            assert_eq!(brush_of(&[&text]).unwrap(), None, "{text:?}");
+        }
         let two_boms = base64::engine::general_purpose::STANDARD
             .encode([b"\xef\xbb\xbf\xef\xbb\xbf", TIP.as_bytes()].concat());
         let xml = format!(
@@ -611,6 +652,14 @@ pub(super) mod tests {
             r#"<!DOCTYPE x [<!ENTITY e "a>b">]>"#,
             "<!DOCTYPE x [<!-- > -->]>",
             "<!DOCTYPE x SYSTEM 'a>b'>",
+            r#"<!DOCTYPE x [<!ENTITY e "<">]>"#,
+            r#"<!DOCTYPE x [<!ENTITY e SYSTEM "<"> <!ATTLIST x a CDATA "&amp;>">]>"#,
+            r#"<!DOCTYPE x PUBLIC "p<" "s">"#,
+            "<!DOCTYPE x [<?p a>b?>]>",
+            "<!DOCTYPE a><!DOCTYPE b>",
+            r#"<?xml version = 'abc' encoding="" standalone="no" ?>"#,
+            r#"<?xml version="1.0" standalone="&#x79;es"?>"#,
+            "<?xml-stylesheet?><?x?b?><!---a-->",
         ] {
             let text = format!("{doctype}{TIP}");
             assert!(brush_of(&[&text]).unwrap().is_some(), "{text}");
