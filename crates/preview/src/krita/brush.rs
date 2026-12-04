@@ -2,12 +2,9 @@
 //! Each field takes the default Krita's factory for the tip's type uses when
 //! the attribute is absent, so a missing attribute reads as Krita reads it.
 
-use super::xml::{self, attributes};
 use super::{malformed, too_large, KritaError, MAX_PRESET_XML_BYTES};
 use quick_xml::escape::resolve_predefined_entity;
-use quick_xml::events::Event;
-use quick_xml::Reader;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The `<Brush>` element of a preset's `brush_definition` param.
 #[derive(Debug, Clone, PartialEq)]
@@ -113,19 +110,24 @@ pub enum MaskFalloff {
 
 const WHAT: &str = "brush_definition";
 
-/// Krita parses a `brush_definition` value with `QDomDocument::setContent`
-/// and takes the document's first child element named `Brush`. QDom keeps the
-/// elements it read before an error, so the text has a brush when its root
-/// opens as `<Brush>`. This reads the text up to there as Qt 5's QDom does,
-/// except for the grammar of the declarations inside a document type's
-/// internal subset and the parameter entities they declare.
-pub(super) fn krita_brush_start(text: &str) -> Option<usize> {
+/// Reads a `brush_definition` as Krita 5's Qt 5 does: `QDomDocument::setContent`,
+/// then the document's first child element named `Brush` and, for an auto
+/// tip, that element's first child element named `MaskGenerator`. QDom keeps
+/// the elements it made before an error, so a brush whose root opened as
+/// `<Brush>` reads up to the first error, and `None` means Krita finds no
+/// brush. This does not check the grammar of the declarations inside a
+/// document type's internal subset or expand the entities they declare: a
+/// reference to a declared general entity fails.
+pub(super) fn read_brush(text: &str) -> Result<Option<BrushDefinition>, KritaError> {
     // Qt's XML reader takes U+FFFE and U+FFFF as the end of its input.
     let text = text
         .split(['\u{fffe}', '\u{ffff}'])
         .next()
         .unwrap_or_default();
-    let mut s = Scan { rest: text };
+    let mut s = Scan {
+        rest: text,
+        declared: BTreeSet::new(),
+    };
     loop {
         s.space();
         let at_start = s.rest.len() == text.len();
@@ -136,19 +138,20 @@ pub(super) fn krita_brush_start(text: &str) -> Option<usize> {
         } else if s.eat("<!DOCTYPE") {
             s.doctype()
         } else if s.eat("<") {
-            let start = text.len() - s.rest.len() - 1;
-            return (s.name() == Some("Brush") && s.start_tag()).then_some(start);
+            return s.brush();
         } else {
             false
         };
         if !read {
-            return None;
+            return Ok(None);
         }
     }
 }
 
 struct Scan<'a> {
     rest: &'a str,
+    /// The general entities the document type declares.
+    declared: BTreeSet<&'a str>,
 }
 
 impl<'a> Scan<'a> {
@@ -193,14 +196,44 @@ impl<'a> Scan<'a> {
         }
     }
 
-    /// QDom reads an unknown entity as empty text.
     fn attribute_value(&mut self) -> Option<&'a str> {
         self.space();
         if !self.eat("=") {
             return None;
         }
         self.space();
-        self.quoted().filter(|value| valid_attribute_value(value))
+        self.quoted()
+            .filter(|value| !value.contains('<') && valid_references(value))
+    }
+
+    /// A checked value with its references read as QDom reads them. An
+    /// unknown entity is empty text. A character reference past U+FFFF is the
+    /// two UTF-16 code units Qt computes, which are lone surrogates past
+    /// U+10FFFF and become U+FFFD here.
+    fn expanded(&self, value: &str) -> Result<String, KritaError> {
+        let mut parts = value.split('&');
+        let mut units: Vec<u16> = parts.next().unwrap_or_default().encode_utf16().collect();
+        for part in parts {
+            let (reference, rest) = part.split_once(';').unwrap_or_default();
+            match char_reference(reference) {
+                Some(code @ 0x10000..) => units.extend([
+                    ((code >> 10) + 0xd7c0) as u16,
+                    ((code & 0x3ff) + 0xdc00) as u16,
+                ]),
+                Some(code) => units.push(code as u16),
+                None => match resolve_predefined_entity(reference) {
+                    Some(text) => units.extend(text.encode_utf16()),
+                    None if self.declared.contains(reference) => {
+                        return Err(malformed(format!(
+                            "{WHAT} uses &{reference};, which its document type declares"
+                        )))
+                    }
+                    None => {}
+                },
+            }
+            units.extend(rest.encode_utf16());
+        }
+        Ok(String::from_utf16_lossy(&units))
     }
 
     fn comment(&mut self) -> bool {
@@ -220,21 +253,22 @@ impl<'a> Scan<'a> {
     }
 
     fn declaration(&mut self) -> bool {
-        if !self.pseudo_attribute("version", |_| true) {
+        if self.pseudo_attribute("version").is_none() {
             return false;
         }
-        self.optional(|s| s.pseudo_attribute("encoding", |_| true));
+        self.optional(|s| s.pseudo_attribute("encoding").is_some());
         self.optional(|s| {
-            s.pseudo_attribute("standalone", |value| {
-                matches!(expanded(value).as_str(), "yes" | "no")
-            })
+            s.pseudo_attribute("standalone")
+                .is_some_and(|value| matches!(s.expanded(value).as_deref(), Ok("yes" | "no")))
         });
         self.space();
         self.eat("?>")
     }
 
-    fn pseudo_attribute(&mut self, key: &str, valid: impl FnOnce(&str) -> bool) -> bool {
-        self.space() && self.eat(key) && self.attribute_value().is_some_and(valid)
+    fn pseudo_attribute(&mut self, key: &str) -> Option<&'a str> {
+        (self.space() && self.eat(key))
+            .then(|| self.attribute_value())
+            .flatten()
     }
 
     fn doctype(&mut self) -> bool {
@@ -282,11 +316,16 @@ impl<'a> Scan<'a> {
                 self.name().is_some() && self.eat(";")
             } else if self.eat("<!ATTLIST") {
                 self.markup_declaration(true)
-            } else if self.eat("<!") {
-                ["ELEMENT", "ENTITY", "NOTATION"]
-                    .iter()
-                    .any(|keyword| self.eat(keyword))
-                    && self.markup_declaration(false)
+            } else if self.eat("<!ENTITY") {
+                // A parameter entity's name follows `%`.
+                let rest = self.rest.trim_start_matches([' ', '\t', '\r', '\n']);
+                let name = &rest[..name_len(rest)];
+                if !name.is_empty() {
+                    self.declared.insert(name);
+                }
+                self.markup_declaration(false)
+            } else if self.eat("<!ELEMENT") || self.eat("<!NOTATION") {
+                self.markup_declaration(false)
             } else {
                 false
             };
@@ -308,24 +347,103 @@ impl<'a> Scan<'a> {
                 return true;
             }
             let quoted = self.quoted();
-            if !quoted.is_some_and(|value| !attribute_list || valid_attribute_value(value)) {
+            if !quoted.is_some_and(|value| {
+                !attribute_list || !value.contains('<') && valid_references(value)
+            }) {
                 return false;
             }
         }
     }
 
-    /// QDom has made the element at the start tag's `>` or `/`, and needs no
-    /// whitespace between attributes.
-    fn start_tag(&mut self) -> bool {
+    /// The attributes of a start tag up to its `>` or `/`, where QDom has made
+    /// the element, or `None` when QDom fails first. QDom needs no whitespace
+    /// between attributes and keeps the last of a repeated one.
+    fn start_tag(&mut self) -> Result<Option<BTreeMap<String, String>>, KritaError> {
+        let mut attributes = Vec::new();
         loop {
             self.space();
             if self.rest.starts_with(['>', '/']) {
-                return true;
+                break;
             }
-            if self.name().is_none() || self.attribute_value().is_none() {
-                return false;
+            let Some(name) = self.name() else {
+                return Ok(None);
+            };
+            let Some(value) = self.attribute_value() else {
+                return Ok(None);
+            };
+            attributes.push((name, value));
+        }
+        attributes
+            .into_iter()
+            .map(|(name, value)| Ok((name.to_string(), self.expanded(value)?)))
+            .collect::<Result<_, _>>()
+            .map(Some)
+    }
+
+    /// Reads from the name of the root element on.
+    fn brush(&mut self) -> Result<Option<BrushDefinition>, KritaError> {
+        if self.name() != Some("Brush") {
+            return Ok(None);
+        }
+        let Some(attributes) = self.start_tag()? else {
+            return Ok(None);
+        };
+        let generator = match attributes.get("type").is_some_and(|t| t == "auto_brush") {
+            true => self.mask_generator()?,
+            false => None,
+        };
+        definition(attributes, generator).map(Some)
+    }
+
+    /// The attributes of the first `<MaskGenerator>` child whose start tag
+    /// QDom completes before its first error, read from the end of the
+    /// `<Brush>` start tag. Nothing after that start tag changes the brush.
+    fn mask_generator(&mut self) -> Result<Option<BTreeMap<String, String>>, KritaError> {
+        if !self.eat(">") {
+            return Ok(None);
+        }
+        let mut open = vec!["Brush"];
+        while let Some(&parent) = open.last() {
+            let text = self.rest.split('<').next().unwrap_or_default();
+            if text.contains("]]>") || !valid_references(text) {
+                return Ok(None);
+            }
+            self.expanded(text)?;
+            self.rest = &self.rest[text.len()..];
+            let read = if self.rest.is_empty() {
+                false
+            } else if self.eat("<!--") {
+                self.comment()
+            } else if self.eat("<![CDATA[") {
+                self.until("]]>").is_some()
+            } else if self.eat("<?") {
+                self.instruction(false)
+            } else if self.eat("</") {
+                self.name() == Some(parent)
+                    && {
+                        self.space();
+                        self.eat(">")
+                    }
+                    && open.pop().is_some()
+            } else {
+                self.eat("<");
+                let Some(name) = self.name() else {
+                    return Ok(None);
+                };
+                let Some(attributes) = self.start_tag()? else {
+                    return Ok(None);
+                };
+                if open.len() == 1 && name == "MaskGenerator" {
+                    return Ok(Some(attributes));
+                }
+                open.push(name);
+                self.eat(">") || self.eat("/>") && open.pop().is_some()
+            };
+            if !read {
+                return Ok(None);
             }
         }
+        Ok(None)
     }
 }
 
@@ -338,15 +456,16 @@ fn name_len(text: &str) -> usize {
         .map_or(text.len(), |(i, _)| i)
 }
 
-fn valid_attribute_value(value: &str) -> bool {
-    !value.contains('<')
-        && value.split('&').skip(1).all(|part| {
-            part.split_once(';')
-                .is_some_and(|(reference, _)| match reference.starts_with('#') {
-                    true => char_reference(reference).is_some(),
-                    false => !reference.is_empty() && name_len(reference) == reference.len(),
-                })
-        })
+/// QDom fails on an `&` that does not start a reference: a name, or a `#`
+/// form that [`char_reference`] reads, ended by `;`.
+fn valid_references(text: &str) -> bool {
+    text.split('&').skip(1).all(|part| {
+        part.split_once(';')
+            .is_some_and(|(reference, _)| match reference.starts_with('#') {
+                true => char_reference(reference).is_some(),
+                false => !reference.is_empty() && name_len(reference) == reference.len(),
+            })
+    })
 }
 
 /// QDom reads a `#` reference only from ASCII digits that fit 32 bits.
@@ -362,64 +481,26 @@ fn char_reference(reference: &str) -> Option<u32> {
     }
 }
 
-fn expanded(value: &str) -> String {
-    let mut parts = value.split('&');
-    let mut text = parts.next().unwrap_or_default().to_string();
-    for part in parts {
-        let (reference, rest) = part.split_once(';').unwrap_or_default();
-        match char_reference(reference) {
-            Some(code) => text.extend(char::from_u32(code)),
-            None => text.push_str(resolve_predefined_entity(reference).unwrap_or_default()),
-        }
-        text.push_str(rest);
-    }
-    text
-}
-
 /// Parses a `brush_definition` value, such as a preset's own or the
-/// `MaskingBrush/Preset/brush_definition` param of its masked brush. Its root
-/// must be `<Brush>`, the element Krita looks for. A `text` over
+/// `MaskingBrush/Preset/brush_definition` param of its masked brush, as
+/// Krita 5 reads it with Qt 5's QDom. After the root opens as `<Brush>`, an
+/// XML error ends the reading and keeps what came before it: the `<Brush>`
+/// attributes and a `<MaskGenerator>` whose start tag completed. A repeated
+/// attribute keeps its last value and an unknown entity reads as empty text.
+/// A text in which Krita finds no brush, or that uses an entity its document
+/// type declares, is [`KritaError::Malformed`]. A `text` over
 /// [`MAX_PRESET_XML_BYTES`] is [`KritaError::TooLarge`].
 pub fn parse_brush_definition(text: &str) -> Result<BrushDefinition, KritaError> {
     if text.len() > MAX_PRESET_XML_BYTES {
         return Err(too_large(WHAT, text.len(), MAX_PRESET_XML_BYTES));
     }
-    let mut reader = Reader::from_str(text);
-    let mut depth = 0usize;
-    let mut brush = None;
-    let mut generator = None;
-    loop {
-        let event = reader.read_event().map_err(|e| xml::error(WHAT, e))?;
-        match &event {
-            Event::Start(e) | Event::Empty(e) => {
-                if depth == 0 {
-                    if brush.is_some() {
-                        return Err(malformed("brush_definition has two roots"));
-                    }
-                    if e.name().as_ref() != b"Brush" {
-                        return Err(malformed("brush_definition root is not <Brush>"));
-                    }
-                    brush = Some(attributes(e, WHAT)?);
-                } else if depth == 1 && generator.is_none() && e.name().as_ref() == b"MaskGenerator"
-                {
-                    generator = Some(attributes(e, WHAT)?);
-                }
-                if matches!(event, Event::Start(_)) {
-                    depth += 1;
-                }
-            }
-            Event::End(_) => depth -= 1,
-            Event::GeneralRef(r) => {
-                xml::reference(r, WHAT)?;
-            }
-            Event::Eof => break,
-            _ => {}
-        }
-    }
-    if depth > 0 {
-        return Err(malformed("brush_definition has an unclosed element"));
-    }
-    let mut attributes = brush.ok_or_else(|| malformed("brush_definition has no <Brush>"))?;
+    read_brush(text)?.ok_or_else(|| malformed("brush_definition has no <Brush> Krita reads"))
+}
+
+fn definition(
+    mut attributes: BTreeMap<String, String>,
+    generator: Option<BTreeMap<String, String>>,
+) -> Result<BrushDefinition, KritaError> {
     let brush_type = attributes.remove("type").unwrap_or_default();
     let attrs = &mut attributes;
     let tip = match brush_type.as_str() {
@@ -642,13 +723,9 @@ mod tests {
         for bad in [
             "",
             "<Brushes/>",
-            "<Brush/><Brush/>",
             "<Brush type=\"auto_brush\" spacing=\"wide\"/>",
             "<Brush type=\"auto_brush\" spacing=\"nan\"/>",
             "<Brush type=\"auto_brush\"><MaskGenerator spikes=\"-1\"/></Brush>",
-            "<Brush type=\"auto_brush\">",
-            "<Brush a=\"1\" a=\"2\"/>",
-            "<Brush>&bogus;</Brush>",
         ] {
             assert!(
                 matches!(parse_brush_definition(bad), Err(KritaError::Malformed(_))),
