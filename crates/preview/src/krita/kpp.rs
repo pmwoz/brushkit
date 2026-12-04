@@ -550,6 +550,72 @@ pub(super) mod tests {
         }
     }
 
+    /// The preset's brush when its `brush_definition` params hold `values`,
+    /// each as a `string` param. A `.kpp`'s `zTXt` text is Latin-1, so each
+    /// character past ASCII is written as a character reference.
+    fn brush_of(values: &[&str]) -> Result<Option<BrushDefinition>, KritaError> {
+        let escape = |c: char| match c {
+            '&' => "&amp;".to_string(),
+            '<' => "&lt;".to_string(),
+            c if c.is_ascii() => c.to_string(),
+            c => format!("&#x{:x};", u32::from(c)),
+        };
+        let params: String = values
+            .iter()
+            .map(|v| {
+                let v: String = v.chars().map(escape).collect();
+                format!(r#"<param name="brush_definition" type="string">{v}</param>"#)
+            })
+            .collect();
+        let xml = format!(r#"<Preset paintopid="paintbrush">{params}</Preset>"#);
+        parse_kpp(&kpp("2.2", &xml)).map(|preset| preset.brush)
+    }
+
+    const TIP: &str = r#"<Brush type="png_brush" filename="tip.png"/>"#;
+
+    #[test]
+    fn text_krita_finds_no_brush_in_reads_as_no_brush() {
+        for text in [
+            "!".to_string(),
+            "<Other/>".into(),
+            format!("<Other/>{TIP}"),
+            "<brush/>".into(),
+            format!("\u{feff}{TIP}"),
+            format!("\u{feff}\u{feff}{TIP}"),
+            format!("x{TIP}"),
+            format!("&amp;{TIP}"),
+            format!(" <?xml version=\"1.0\"?>{TIP}"),
+            format!("<!--c{TIP}"),
+            "<Brush filename=\"tip.png\"".into(),
+        ] {
+            assert_eq!(brush_of(&[&text]).unwrap(), None, "{text:?}");
+        }
+        let two_boms = base64::engine::general_purpose::STANDARD
+            .encode([b"\xef\xbb\xbf\xef\xbb\xbf", TIP.as_bytes()].concat());
+        let xml = format!(
+            r#"<Preset paintopid="paintbrush"><param name="brush_definition" type="bytearray">{two_boms}</param></Preset>"#
+        );
+        assert_eq!(parse_kpp(&kpp("2.2", &xml)).unwrap().brush, None);
+    }
+
+    #[test]
+    fn a_prolog_before_the_brush_reads() {
+        let text = format!("<?xml version=\"1.0\"?>\n<!--c--><?pi x?><!DOCTYPE Brush> \t\r\n{TIP}");
+        assert!(brush_of(&[&text]).unwrap().is_some());
+    }
+
+    #[test]
+    fn the_last_brush_definition_wins() {
+        let bad_values = r#"<Brush type="auto_brush" spacing="wide"/>"#;
+        assert!(brush_of(&["<Other/>", TIP]).unwrap().is_some());
+        assert!(brush_of(&[bad_values, TIP]).unwrap().is_some());
+        assert_eq!(brush_of(&[TIP, "<Other/>"]).unwrap(), None);
+        assert!(matches!(
+            brush_of(&[TIP, bad_values]),
+            Err(KritaError::Malformed(_))
+        ));
+    }
+
     #[test]
     fn embedded_tips_match_by_md5_before_file_name() {
         let preset = parse_kpp(&kpp(
@@ -621,7 +687,7 @@ pub(super) mod tests {
             "<Preset paintopid=\"p\"><param name=\"a\">",
             "<Preset paintopid=\"p\"/><Preset paintopid=\"p\"/>",
             "<Preset paintopid=\"p\"><resources><resource>@@@@</resource></resources></Preset>",
-            "<Preset paintopid=\"p\"><param name=\"brush_definition\">&lt;Nope/&gt;</param></Preset>",
+            "<Preset paintopid=\"p\"><param name=\"brush_definition\">&lt;Brush type=\"auto_brush\" spacing=\"wide\"/&gt;</param></Preset>",
             "<!DOCTYPE p [<!ENTITY e \"boom\">]><Preset paintopid=\"p\">&e;</Preset>",
         ] {
             assert!(
