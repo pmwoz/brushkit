@@ -47,7 +47,9 @@ pub(super) fn reference(reference: &BytesRef, what: &str) -> Result<String, Krit
 
 /// The text of an element as Qt's `QDomElement::text` returns it: its text
 /// and CDATA nodes and those of its descendants, in order. Qt drops a text
-/// node of only whitespace when it parses, so this does too.
+/// node of only whitespace when it parses, so this does too. Qt's whitespace
+/// is `QChar::isSpace`, the same set as `char::is_whitespace`, so U+00A0 and
+/// the other Unicode spaces count.
 #[derive(Default)]
 pub(super) struct Text {
     out: String,
@@ -78,11 +80,7 @@ impl Text {
     }
 
     fn flush(&mut self) {
-        if !self
-            .node
-            .chars()
-            .all(|c| matches!(c, ' ' | '\t' | '\n' | '\r'))
-        {
+        if !self.node.chars().all(char::is_whitespace) {
             self.out.push_str(&self.node);
         }
         self.node.clear();
