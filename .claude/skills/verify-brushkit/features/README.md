@@ -54,6 +54,9 @@ consumer-visible behavior, then exactly four H2 sections in this order:
 - [Krita previews](./krita-preview.md) covers `preview` with `Format::Kpp`,
   `Myb`, `Bundle`, `Gbr` and `Gih`: auto, file and round-marker tips,
   `NoTipShape`, `MissingTip` and the preset thumbnail.
+- [Krita reader](./krita-reader.md) covers `krita::parse_kpp`, `Bundle`,
+  `draw_tip` and `parse_brush_definition`: a preset's fields, a bundle's
+  presets, the unturned and unbudgeted `draw_tip`, and masked brush tips.
 - [First available tips](./first-available.md) covers the three
   `_first_available` functions.
 - [Stopping a preview](./stop.md) covers `preview` with `Format`, `Take`, a

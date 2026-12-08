@@ -32,11 +32,13 @@ Preconditions:
 - **Over the limit.** Add `--read brushset.plist --limit 1`. Exit `1` with `.result.read.result` `{"over_limit":{"declared":80,"limit":1,"name":"brushset.plist"}}`.
 - **Missing entry.** Add `--read nope`. Exit `1` with `contains` `false` and `result` `{"failed":"nope not found"}`.
 - **Not a zip.** Run `$H run zip-bad zip fuzz/corpus/preview_abr/sampled_tip`. Exit `1` with `.result.error` `"failed to open zip: invalid Zip archive: Could not find EOCD"`.
-- **Real set.** Run `$H run zip-set zip "$BRUSHKIT_CORPUS_DIR/<set>.brushset"`. Exit `0`, `conflicting_names` is `[]`, and `members_in_zip_order | length` equals `.result.counts.entries` of a `preview` run of the same set. Read one member's `Shape.png` with `--limit 100` for a real `over_limit` whose `declared` is the PNG size.
+- **Real set.** Run `$H run zip-set zip "$BRUSHKIT_CORPUS_DIR/<set>.brushset"`. Exit `0`, `conflicting_names` is `[]`. When the set's `brushset.plist` lists each member once, `members_in_zip_order | length` equals `.result.counts.entries` of a `preview` run of the same set. The preview follows the plist, so a member listed twice or a listed uuid without a directory makes them differ. Read one member's `Shape.png` with `--limit 100` for a real `over_limit` whose `declared` is the PNG size.
 
 ## Gotchas
 
 - No seed or corpus set has a conflicting name. `zip-conflicting` and the lookup of a CP437-decoded name are proven by `crates/preview/tests/procreate_zip.rs`.
 - The archive guards (several end records, an oversized central directory, overlapping entries) have no committed seed. The hardening and peak tests under `crates/preview/tests/` cover them.
+- `.result.read.limit` echoes the requested limit. The library clamps it to `MAX_ENTRY_BYTES`.
+- `read_plist` has no probe flag. Its `MAX_PLIST_BYTES` cap is proven by the unit tests only.
 - A `.brush` lists `Brush.archive` and `Shape.png` at its root, so its `members_in_zip_order` is `[]`.
 - Member names and entry names of a real set can contain brush names. Keep them out of anything posted.
