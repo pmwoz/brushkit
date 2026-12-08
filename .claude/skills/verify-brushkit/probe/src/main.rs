@@ -4,14 +4,17 @@
 //!   brushkit-probe preview <file> --out DIR [--kind abr|brush|brushset|kpp|myb|bundle|gbr|gih] [--max-cell N] [--first N] [--stop-after N]
 //!   brushkit-probe dump    <file> --out DIR
 //!   brushkit-probe zip     <file> --out DIR [--read NAME] [--limit N]
+//!   brushkit-probe krita   <file> --out DIR [--kind kpp|bundle] [--max-cell N]
 //!
 //! Every command writes `summary.json` into DIR and prints it to stdout.
 //! `preview` also writes `tips/NNN.png` per available tip,
 //! `thumbnails/NNN.png` per Krita preset thumbnail, and `sheet.png`.
+//! `krita` writes `tips/NNN.png` and `masked/NNN.png` per drawn tip.
 //! Exit code: 0 when the library returned Ok, 1 when it returned Err (the
 //! error is in `summary.json`), 2 on a usage or I/O error.
 
 use brushkit::abr::{self, AbrPack, SampledBrush, UnavailableTip};
+use brushkit::preview::krita::{self, Bundle, KppPreset, ParamValue, Preset};
 use brushkit::preview::procreate::{Zip, ZipReadError};
 use brushkit::preview::{
     self, ContactSheetConfig, Format, PreviewOptions, PreviewSet, SheetBrush, Take, TipPreview,
@@ -84,6 +87,7 @@ fn run() -> Result<bool, String> {
         "preview" => preview(&bytes, &args)?,
         "dump" => dump(&bytes),
         "zip" => zip(&bytes, &args)?,
+        "krita" => krita_reader(&bytes, &args)?,
         other => return Err(format!("unknown command {other}")),
     };
 
@@ -403,4 +407,146 @@ fn zip(bytes: &[u8], args: &Args) -> Result<(bool, Value), String> {
         },
     });
     Ok((ok, body))
+}
+
+/// Reads a `.kpp` with `parse_kpp`, or every preset of a bundle with
+/// `Bundle::open` and `read_preset`, and draws each tip with `draw_tip`. When
+/// a preset has a `MaskingBrush/Preset/brush_definition` param, its masked
+/// tip is parsed with `parse_brush_definition` and drawn too.
+fn krita_reader(bytes: &[u8], args: &Args) -> Result<(bool, Value), String> {
+    let kind = match args.flag("kind") {
+        Some(k) => k.to_string(),
+        None => args
+            .file
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(str::to_ascii_lowercase)
+            .ok_or("no file extension, pass --kind")?,
+    };
+    let max_cell: u32 = parse_num(args.flag("max-cell").unwrap_or("128"), "--max-cell")?;
+    for dir in ["tips", "masked"] {
+        std::fs::create_dir_all(args.out.join(dir))
+            .map_err(|e| format!("create {dir} dir: {e}"))?;
+    }
+    let head = json!({ "kind": kind, "max_cell": max_cell });
+    match kind.as_str() {
+        "kpp" => Ok(match krita::parse_kpp(bytes) {
+            Ok(preset) => {
+                let entry = kpp_json(0, &preset, None, max_cell, &args.out)?;
+                (true, json!({ "call": head, "presets": [entry] }))
+            }
+            Err(e) => (false, json!({ "call": head, "error": e.to_string() })),
+        }),
+        "bundle" => {
+            let mut bundle = match Bundle::open(bytes) {
+                Ok(bundle) => bundle,
+                Err(e) => return Ok((false, json!({ "call": head, "error": e.to_string() }))),
+            };
+            let title = bundle.meta().elements.get("dc:title").cloned();
+            let resources = bundle.resources().len();
+            let paths: Vec<String> = bundle.presets().map(|r| r.path.clone()).collect();
+            let mut presets = Vec::new();
+            for (index, path) in paths.iter().enumerate() {
+                let entry = match bundle.read_preset(path) {
+                    Ok(Preset::Kpp(preset)) => {
+                        kpp_json(index, &preset, Some(&mut bundle), max_cell, &args.out)?
+                    }
+                    Ok(Preset::MyPaint(preset)) => {
+                        json!({ "index": index, "kind": "mypaint", "name": preset.name })
+                    }
+                    Err(e) => json!({ "index": index, "error": e.to_string() }),
+                };
+                presets.push(json!({ "path": path, "preset": entry }));
+            }
+            Ok((
+                true,
+                json!({ "call": head, "title": title, "resources": resources, "presets": presets }),
+            ))
+        }
+        other => Err(format!("unknown kind {other}")),
+    }
+}
+
+fn kpp_json(
+    index: usize,
+    preset: &KppPreset,
+    mut bundle: Option<&mut Bundle<'_>>,
+    max_cell: u32,
+    out: &Path,
+) -> Result<Value, String> {
+    let tip = drawn_json(
+        krita::draw_tip(preset, bundle.as_deref_mut(), max_cell),
+        out,
+        &format!("tips/{index:03}.png"),
+    )?;
+    let masked = match preset.params.get("MaskingBrush/Preset/brush_definition") {
+        None => Value::Null,
+        Some(value) => {
+            let text = match value {
+                ParamValue::Text(text) => Ok(text.as_str()),
+                ParamValue::Bytes(bytes) => {
+                    std::str::from_utf8(bytes).map_err(|e| format!("bytearray is not UTF-8: {e}"))
+                }
+            };
+            match text.and_then(|t| krita::parse_brush_definition(t).map_err(|e| e.to_string())) {
+                Ok(brush) => {
+                    let tip_debug = format!("{:?}", brush.tip);
+                    let masked = KppPreset {
+                        brush: Some(brush),
+                        ..preset.clone()
+                    };
+                    json!({
+                        "enabled": preset.params.get("MaskingBrush/Enabled").map(param_json),
+                        "tip": tip_debug,
+                        "drawn": drawn_json(
+                            krita::draw_tip(&masked, bundle, max_cell),
+                            out,
+                            &format!("masked/{index:03}.png"),
+                        )?,
+                    })
+                }
+                Err(e) => json!({ "error": e }),
+            }
+        }
+    };
+    Ok(json!({
+        "index": index,
+        "kind": "kpp",
+        "name": preset.name,
+        "paintop_id": preset.paintop_id,
+        "version": format!("{:?}", preset.version),
+        "params": preset.params.len(),
+        "brush_tip": preset.brush.as_ref().map(|b| format!("{:?}", b.tip)),
+        "resources": preset.resources.iter().map(|r| json!({
+            "type": r.resource_type, "name": r.name, "file_name": r.file_name, "bytes": r.bytes.len(),
+        })).collect::<Vec<_>>(),
+        "embedded_tip": preset.embedded_tip().map(|r| &r.file_name),
+        "thumbnail_bytes": preset.thumbnail.len(),
+        "tip": tip,
+        "masked": masked,
+    }))
+}
+
+fn param_json(value: &ParamValue) -> Value {
+    match value {
+        ParamValue::Text(text) => json!(text),
+        ParamValue::Bytes(bytes) => json!({ "bytes": bytes.len() }),
+    }
+}
+
+fn drawn_json(
+    (tip, source): (TipPreview, Option<preview::SourceDimensions>),
+    out: &Path,
+    file: &str,
+) -> Result<Value, String> {
+    let source = source.map(|d| json!({ "width": d.width(), "height": d.height() }));
+    Ok(match tip {
+        TipPreview::Available(bitmap) => {
+            write(&out.join(file), &preview::generate_preview_png(&bitmap)?)?;
+            json!({ "available": { "width": bitmap.width, "height": bitmap.height, "png": file }, "source_dimensions": source })
+        }
+        TipPreview::Unavailable(reason) => {
+            json!({ "unavailable": format!("{reason:?}"), "source_dimensions": source })
+        }
+    })
 }

@@ -1,15 +1,16 @@
 # Descriptor dump
 
-A consumer with the `serde` feature dumps the raw brush descriptor tree of a
-pack: every `(key, type, value)` node per preset, serializable to JSON, for
-characterizing what real files contain.
+A consumer dumps the raw brush descriptor tree of a pack: every
+`(key, type, value)` node per preset, for characterizing what real files
+contain. The `serde` feature makes the dump serializable to JSON. The dump
+itself never fails.
 
 ## Sub-features
 
 - `dump-presets` lists one entry per preset with its full item tree.
 - `dump-unknown-stop` records where an unknown type tag stopped the walk.
 - `dump-no-desc` handles a pack without a descriptor block.
-- `dump-error` returns the parse error when `parse_abr` fails.
+- `dump-error` is the probe reporting the `parse_abr` error, because the pack did not parse. `dump_descriptors` has no error.
 
 ## How to get to it (user POV)
 
@@ -36,4 +37,4 @@ Preconditions:
 - `unknown_type_stop` is skipped in JSON when `None`, so test for its presence, not for `null`. Its absence does not prove a complete walk: a read error or the depth limit ends the walk with no marker.
 - No seed and no corpus pack has an unknown tag, so `dump-unknown-stop` is proven only by the unit tests in `crates/abr/src/dump.rs`.
 - `brushes` holds only readable sampled brushes, so on a pack with unavailable or computed presets the `Nm  ` list is longer than `[.result.pack.brushes[].name]`.
-- `presets | length` equals `preset_count` only for a single `desc` block whose top level is one `Brsh` list. The dump also lists other top-level items as one-item presets.
+- `presets | length` equals `preset_count` only for a single `desc` block whose top level is one `Brsh` list and whose presets all parse. The dump also lists other top-level items as one-item presets, it reads only the first `desc` block while `preset_count` sums all of them, and `preset_count` drops every preset after one whose typed parse fails.

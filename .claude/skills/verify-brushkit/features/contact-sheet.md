@@ -34,6 +34,7 @@ Preconditions:
 
 ## Gotchas
 
+- A name wider than its cell is cut and ends in `…`, common with real pack names. A tip with no ink gets the size label `Empty`. `show_names` defaults to `false`, so a consumer opts in to names.
 - The size label is the tight bounds of nonzero ink in the bitmap after `max_cell`, so it is at most the `width` and `height` in `summary.json` and never the source size.
 - `generate_preview_png` downsamples to 200 px on its own, independent of `--max-cell`. At the default `--max-cell 128` every tip PNG keeps its entry's size.
 - `tips/000.png` exists only when entry 0 is available.
