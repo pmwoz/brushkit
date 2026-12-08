@@ -28,6 +28,12 @@ jobs:
         run: '! grep -rnE "^\s*#\[non_exhaustive\]" crates/*/src'
       - name: No real brush file is committed, real packs are copyrighted
         run: test -z "$(git ls-files ':(icase)*.abr' ':(icase)*.brush' ':(icase)*.brushset' ':(icase)*.kpp' ':(icase)*.myb' ':(icase)*.bundle' ':(icase)*.gbr' ':(icase)*.gih')"
+      - name: The PR title is a conventional commit, the subject of the squash merge
+        if: github.event_name == 'pull_request'
+        env: { TITLE: "${{ github.event.pull_request.title }}" }
+        run: |
+          re='^(feat|fix|chore|docs|test|ci|refactor|perf|build)(\([a-z0-9-]+\))?!?: .'
+          [[ "$TITLE" =~ $re ]]
       - name: Only a chore release PR changes the version
         if: "github.event_name == 'pull_request' && !startsWith(github.event.pull_request.title, 'chore: release ')"
         run: |
