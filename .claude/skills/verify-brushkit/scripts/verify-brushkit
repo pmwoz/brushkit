@@ -3,7 +3,8 @@
 #
 #   verify-brushkit build
 #   verify-brushkit doctor
-#   verify-brushkit run <label> <probe args...>   # probe args without --out
+#   verify-brushkit run <label> <probe args...>   # probe args without --out;
+#                                                 # no probe args prints them
 #   verify-brushkit cleanup
 #
 # Evidence goes to $VERIFY_BRUSHKIT_EVIDENCE/<run id>/<label>/ (default root
@@ -85,5 +86,5 @@ case "$cmd" in
   doctor) doctor ;;
   run) run "$@" ;;
   cleanup) cleanup ;;
-  *) sed -n '2,11p' "$0"; exit 2 ;;
+  *) sed -n '2,12p' "$0"; exit 2 ;;
 esac

@@ -22,6 +22,35 @@ jobs:
       - run: cargo build --workspace --target wasm32-unknown-unknown
       - name: Fixture crate stays independent of the crates under test
         run: '! grep -nE "^\s*brushkit-(abr|preview)\s*=" crates/fixture/Cargo.toml'
+      - name: Every locked crate comes from crates.io
+        run: '! grep "^source = " Cargo.lock | grep -v "^source = \"registry+https://github.com/rust-lang/crates.io-index\"$"'
+      - name: No public enum is non_exhaustive, so a new variant breaks a consumer's exhaustive match
+        run: '! grep -rnE "^\s*#\[non_exhaustive\]" crates/*/src'
+      - name: No real brush file is committed, real packs are copyrighted
+        run: test -z "$(git ls-files ':(icase)*.abr' ':(icase)*.brush' ':(icase)*.brushset' ':(icase)*.kpp' ':(icase)*.myb' ':(icase)*.bundle' ':(icase)*.gbr' ':(icase)*.gih')"
+      - name: The PR title is a conventional commit, the subject of the squash merge
+        if: github.event_name == 'pull_request'
+        env: { TITLE: "${{ github.event.pull_request.title }}" }
+        run: |
+          re='^(feat|fix|chore|docs|test|ci|refactor|perf|build)(\([a-z0-9-]+\))?!?: .'
+          [[ "$TITLE" =~ $re ]]
+      - name: Only a chore release PR changes the version
+        if: "github.event_name == 'pull_request' && !startsWith(github.event.pull_request.title, 'chore: release ')"
+        run: |
+          git fetch --depth=1 origin "$GITHUB_BASE_REF"
+          test "$(git show FETCH_HEAD:Cargo.toml | grep -m1 '^version = ')" = "$(grep -m1 '^version = ' Cargo.toml)"
+  semver:
+    # A release PR sets the version. The bump must cover every API change since the published release.
+    if: "github.event_name == 'pull_request' && startsWith(github.event.pull_request.title, 'chore: release ')"
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/rust-cache
+      - uses: taiki-e/install-action@v2
+        with: { tool: cargo-semver-checks }
+      - run: cargo semver-checks --workspace
   test-wasip1:
     runs-on: ubuntu-latest
     timeout-minutes: 15

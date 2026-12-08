@@ -1,17 +1,5 @@
 //! Drives the public `brushkit` API on one file and writes what it returned.
-//!
-//!   brushkit-probe parse   <file> --out DIR [--mode eager|deferred|deferred-no-patterns|all-deferred]
-//!   brushkit-probe preview <file> --out DIR [--kind abr|brush|brushset|kpp|myb|bundle|gbr|gih] [--max-cell N] [--first N] [--stop-after N]
-//!   brushkit-probe dump    <file> --out DIR
-//!   brushkit-probe zip     <file> --out DIR [--read NAME] [--limit N]
-//!   brushkit-probe krita   <file> --out DIR [--kind kpp|bundle] [--max-cell N]
-//!
-//! Every command writes `summary.json` into DIR and prints it to stdout.
-//! `preview` also writes `tips/NNN.png` per available tip,
-//! `thumbnails/NNN.png` per Krita preset thumbnail, and `sheet.png`.
-//! `krita` writes `tips/NNN.png` and `masked/NNN.png` per drawn tip.
-//! Exit code: 0 when the library returned Ok, 1 when it returned Err (the
-//! error is in `summary.json`), 2 on a usage or I/O error.
+//! A usage error prints [`USAGE`].
 
 use brushkit::abr::{self, AbrPack, SampledBrush, UnavailableTip};
 use brushkit::preview::krita::{self, Bundle, KppPreset, ParamValue, Preset};
@@ -22,6 +10,33 @@ use brushkit::preview::{
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+
+const USAGE: &str = "\
+usage: brushkit-probe <command> <file> --out DIR [flags]
+
+  parse    [--mode eager|deferred|deferred-no-patterns|all-deferred]
+           abr::parse_abr or a deferred variant, DeferredPack::decode_tip per
+           brush, synthesized_tip_side per computed preset
+  preview  [--kind abr|brush|brushset|kpp|myb|bundle|gbr|gih] [--max-cell N]
+           [--first N] [--stop-after N]
+           preview_abr, preview_brush or preview_brushset, the _first_available
+           twin with --first, preview::preview with a keep_going that returns
+           true N times with --stop-after, preview::preview for Krita kinds;
+           writes tips/NNN.png, thumbnails/NNN.png and sheet.png
+  dump     abr::dump::dump_descriptors on parse_abr's raw_desc_block
+  zip      [--read NAME] [--limit N]
+           procreate::Zip::open, names, members_in_zip_order, conflicting_names,
+           read_entry or read_entry_within
+  krita    [--kind kpp|bundle] [--max-cell N]
+           krita::parse_kpp or Bundle presets, draw_tip per preset,
+           parse_brush_definition for a masked brush; writes tips/NNN.png and
+           masked/NNN.png
+
+--kind defaults to the file extension, so extensionless fuzz seeds need it.
+--max-cell defaults to 128. summary.json is written into DIR and printed.
+Exit 0: the library returned Ok. 1: it returned Err, in summary.json.
+2: usage or I/O error. 101: a panic in the library, a bug on any input.
+";
 
 struct Args {
     command: String,
@@ -41,7 +56,10 @@ impl Args {
 
 fn parse_args() -> Result<Args, String> {
     let mut it = std::env::args().skip(1);
-    let command = it.next().ok_or("missing command")?;
+    let command = it
+        .next()
+        .filter(|c| !c.starts_with("--"))
+        .ok_or("missing command")?;
     let file = PathBuf::from(it.next().ok_or("missing file")?);
     let mut flags = Vec::new();
     while let Some(key) = it.next() {
@@ -77,7 +95,7 @@ fn main() -> ExitCode {
 
 /// `Ok(true)` when the library call succeeded.
 fn run() -> Result<bool, String> {
-    let args = parse_args()?;
+    let args = parse_args().map_err(|e| format!("{e}\n\n{USAGE}"))?;
     let bytes =
         std::fs::read(&args.file).map_err(|e| format!("read {}: {e}", args.file.display()))?;
     std::fs::create_dir_all(&args.out).map_err(|e| format!("create out dir: {e}"))?;
@@ -88,7 +106,7 @@ fn run() -> Result<bool, String> {
         "dump" => dump(&bytes),
         "zip" => zip(&bytes, &args)?,
         "krita" => krita_reader(&bytes, &args)?,
-        other => return Err(format!("unknown command {other}")),
+        other => return Err(format!("unknown command {other}\n\n{USAGE}")),
     };
 
     let summary = json!({

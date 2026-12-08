@@ -5,6 +5,17 @@
 //! Extracts brush tip bitmaps, names, and raw descriptors.
 //! Reading only: no writer, no filesystem access — `parse_abr` takes bytes and
 //! returns pure data structs for downstream use.
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::unreachable,
+        clippy::todo,
+        clippy::unimplemented
+    )
+)]
 
 pub(crate) mod descriptor;
 pub mod dump;

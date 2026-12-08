@@ -249,7 +249,10 @@ fn committed_seeds_match_generated_bytes() {
     for (target, name, expected) in generated_seeds() {
         let path = corpus(target).join(name);
         let actual = std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-        assert_eq!(actual, expected, "{target}/{name}: regenerate the seeds");
+        assert_eq!(
+            actual, expected,
+            "{target}/{name} differs from its generator. After changing a generator, run `cargo test -p brushkit-preview --test fuzz_corpus regenerate_fuzz_seeds -- --ignored --exact` and commit the seeds with it"
+        );
     }
 }
 
@@ -459,7 +462,7 @@ fn filtered_shape_stays_compressed_and_filtered() {
 }
 
 #[test]
-#[ignore = "writes known synthetic seeds to fuzz/corpus"]
+#[ignore = "writes the generated seeds to fuzz/corpus and keeps every other file there"]
 fn regenerate_fuzz_seeds() {
     for (target, name, bytes) in generated_seeds() {
         let dir = corpus(target);

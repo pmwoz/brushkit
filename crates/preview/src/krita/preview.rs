@@ -196,6 +196,7 @@ fn preset_shape<'p>(preset: &'p KppPreset, find: impl FnOnce() -> Found<'p>) -> 
     if format == FileFormat::Png {
         return Shape::Png(bytes);
     }
+    #[expect(clippy::expect_used, reason = "parse_gih fails a hose without cells")]
     let gimp = if name.to_ascii_lowercase().ends_with(".gih") {
         parse_gih(&bytes).map(|hose| hose.cells.into_iter().next().expect("a hose has a cell"))
     } else {
@@ -397,6 +398,7 @@ pub(crate) fn preview_gih(
     let hose = parse_gih(bytes).map_err(error)?;
     let mut budget = Budget::new(budget_bytes);
     Ok(single(take, keep_going, || {
+        #[expect(clippy::expect_used, reason = "parse_gih fails a hose without cells")]
         let cell = hose.cells.into_iter().next().expect("a hose has a cell");
         entry(0, hose.name, Shape::Gimp(cell), None, max_cell, &mut budget)
     }))

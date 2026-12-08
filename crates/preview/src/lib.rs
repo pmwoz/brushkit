@@ -21,6 +21,17 @@
 //!
 //! Every function here is pure over `&[u8]`: no filesystem, no threads, so the
 //! crate builds for `wasm32-unknown-unknown`.
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::unreachable,
+        clippy::todo,
+        clippy::unimplemented
+    )
+)]
 
 pub mod krita;
 pub mod procreate;

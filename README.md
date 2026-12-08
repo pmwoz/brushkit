@@ -194,8 +194,8 @@ cargo test
 cargo +nightly fuzz run abr_parse   # needs cargo-fuzz
 ```
 
-[fuzz/README.md](fuzz/README.md) lists the other fuzz targets and explains how
-to regenerate the seeds.
+[fuzz/README.md](fuzz/README.md) explains how to run the other fuzz targets and
+reproduce a failure.
 
 Real brush packs are copyrighted, so the repository has none. Tests that check
 real files read the directory in `BRUSHKIT_CORPUS_DIR` and are skipped when it

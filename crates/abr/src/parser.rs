@@ -1118,6 +1118,7 @@ fn frame_samp_entries_by_length(data: &[u8]) -> (Vec<(usize, usize)>, bool) {
     let mut entries = Vec::new();
     let mut at = 0usize;
     while at + 4 <= data.len() {
+        #[expect(clippy::unwrap_used, reason = "a 4-byte slice converts to [u8; 4]")]
         let len = u32::from_be_bytes(data[at..at + 4].try_into().unwrap()) as usize;
         if len == 0 {
             return (entries, false);
