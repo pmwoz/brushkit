@@ -280,6 +280,7 @@ fn parse_preset(xml: &str, version: KppVersion) -> Result<Parts, KritaError> {
         // An element closes when the depth returns to where it opened: after
         // its end tag, or at once when it is empty.
         if open.as_ref().is_some_and(|(_, at, _)| *at == depth) {
+            #[expect(clippy::expect_used, reason = "the condition above saw Some")]
             let (element, _, text) = open.take().expect("checked above");
             let text = text.finish();
             match element {

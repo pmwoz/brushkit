@@ -652,6 +652,10 @@ fn tip_shape_for(family: Option<crate::ShapeTipFamily>, index: i32) -> Option<cr
     })
 }
 
+#[expect(
+    clippy::unreachable,
+    reason = "each inner match sees only the keys its matches! guard admitted"
+)]
 fn parse_inner_brush(cursor: &mut Cursor<&[u8]>) -> io::Result<InnerBrush> {
     let _class_name = read_unicode_string(cursor)?;
     let class_id = read_id(cursor)?;

@@ -4,6 +4,10 @@ use crate::GrayscaleBitmap;
 
 static LABEL_FONT_BYTES: &[u8] = include_bytes!("../assets/fonts/Inter-Regular.ttf");
 
+#[expect(
+    clippy::expect_used,
+    reason = "the embedded font is a fixed, valid TTF"
+)]
 fn label_font() -> FontRef<'static> {
     use std::sync::OnceLock;
     static FONT: OnceLock<FontRef<'static>> = OnceLock::new();
@@ -78,6 +82,10 @@ pub fn generate_contact_sheet_png(
         2 * margin + actual_cols * config.cell_size + actual_cols.saturating_sub(1) * gap;
     let img_height = 2 * margin + rows * config.cell_size + rows.saturating_sub(1) * gap;
 
+    #[expect(
+        clippy::expect_used,
+        reason = "the checker loop pushes two bytes per pixel"
+    )]
     let mut canvas: ImageBuffer<LumaA<u8>, Vec<u8>> = match config.background {
         SheetBackground::Transparent => {
             ImageBuffer::from_pixel(img_width, img_height, LumaA([255, 0]))

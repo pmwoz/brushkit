@@ -199,6 +199,7 @@ struct Profile {
 
 impl Profile {
     fn new(geom: &brushkit_abr::ComputedGeometry) -> Self {
+        #[expect(clippy::unwrap_used, reason = "callers check can_synthesize first")]
         let diameter = geom.diameter_px.unwrap().clamp(1.0, MAX_TIP_PX);
         let hardness = geom
             .hardness_pct

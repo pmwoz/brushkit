@@ -131,7 +131,10 @@ fn committed_krita_seeds_match_generated_bytes() {
     for (target, name, expected) in seeds() {
         let path = corpus(target).join(name);
         let actual = std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-        assert_eq!(actual, expected, "{target}/{name}: regenerate the seeds");
+        assert_eq!(
+            actual, expected,
+            "{target}/{name} differs from its generator. After changing a generator, run `cargo test -p brushkit-preview --test krita_fuzz_corpus regenerate_krita_fuzz_seeds -- --ignored --exact` and commit the seeds with it"
+        );
     }
 }
 

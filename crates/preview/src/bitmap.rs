@@ -254,6 +254,10 @@ fn convert_chunk(format: PixelFormat, plane: Plane, chunk: &[u8]) -> Vec<u8> {
         let samples = chunk.as_chunks::<4>().0.iter();
         samples.map(|s| f32::from_ne_bytes(*s)).collect()
     };
+    #[expect(
+        clippy::expect_used,
+        reason = "the caller passes a chunk of whole pixels"
+    )]
     let pixels = match format {
         PixelFormat::L8 => ImageBuffer::from_raw(width, 1, u8s()).map(ImageLuma8),
         PixelFormat::La8 => ImageBuffer::from_raw(width, 1, u8s()).map(ImageLumaA8),
@@ -641,6 +645,10 @@ struct JpegHeader {
     coefficient_bytes: u64,
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "zune-jpeg fills info and the colorspace once decode_headers returns Ok"
+)]
 fn jpeg_header(bytes: &[u8]) -> Result<JpegHeader, zune_jpeg::errors::DecodeErrors> {
     // `decode_headers` stops right after the first scan header, so the
     // cursor's position is where that header ends.
