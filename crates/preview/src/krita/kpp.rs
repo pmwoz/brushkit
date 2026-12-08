@@ -864,6 +864,28 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn string_params_drop_unicode_whitespace_nodes_as_qt_does() {
+        let read = |value: &str| {
+            let xml = format!(
+                "<Preset paintopid=\"p\"><param name=\"a\" type=\"string\">{value}</param></Preset>"
+            );
+            parse_kpp(&kpp("5.0", &xml)).unwrap().params.remove("a")
+        };
+        for (value, text) in [
+            ("&#xA0;", ""),
+            ("&#x2003;", ""),
+            ("&#160;<!--c-->false", "false"),
+            ("<![CDATA[ ]]>", " "),
+        ] {
+            assert_eq!(
+                read(value),
+                Some(ParamValue::Text(text.into())),
+                "{value:?}"
+            );
+        }
+    }
+
+    #[test]
     fn rejects_bad_presets() {
         let preset = |xml: &str| parse_kpp(&kpp("5.0", xml));
         assert!(matches!(
