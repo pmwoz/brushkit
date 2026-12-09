@@ -794,6 +794,27 @@ pub(super) mod tests {
         ));
     }
 
+    /// Krita loads a preset whatever its `brush_definition` holds, so a
+    /// preset whose brush does not read keeps its name, paintop and params.
+    #[test]
+    fn a_preset_whose_brush_does_not_read_reads_with_no_brush() {
+        for definition in [
+            r#"<Brush type="auto_brush" spacing="oops"/>"#.to_string(),
+            r#"<Brush type="auto_brush"><MaskGenerator spikes="-1"/></Brush>"#.into(),
+            r#"<!DOCTYPE x [<!ENTITY e "v">]><Brush type="png_brush" filename="&e;"/>"#.into(),
+        ] {
+            assert!(parse_brush_definition(&definition).is_err(), "{definition}");
+            let xml = format!(
+                r#"<Preset name="S" paintopid="gridbrush"><param name="brush_definition"><![CDATA[{definition}]]></param><param name="a">1</param></Preset>"#
+            );
+            let preset = parse_kpp(&kpp("2.2", &xml)).unwrap();
+            assert_eq!(preset.name, "S");
+            assert_eq!(preset.paintop_id, "gridbrush");
+            assert_eq!(preset.params["a"], ParamValue::Text("1".into()));
+            assert_eq!(preset.brush, None, "{definition}");
+        }
+    }
+
     #[test]
     fn the_last_brush_definition_wins() {
         let bad_values = r#"<Brush type="auto_brush" spacing="wide"/>"#;
