@@ -40,10 +40,10 @@ pub struct KppPreset {
     /// Every `<param>` but `brush_definition`, by name, as Krita stores it.
     /// When a name repeats, the last one wins, as in Krita.
     pub params: BTreeMap<String, ParamValue>,
-    /// The last `brush_definition` param, `None` when the preset has none or
-    /// Krita finds no `<Brush>` in it, as for paintops that draw without a
-    /// tip. A `bytearray` one is decoded from base64 and read as text as
-    /// Krita 5 reads it.
+    /// The last `brush_definition` param, `None` when the preset has none,
+    /// when Krita finds no `<Brush>` in it, as for paintops that draw without
+    /// a tip, or when it does not read. A `bytearray` one is decoded from
+    /// base64 and read as text as Krita 5 reads it.
     pub brush: Option<BrushDefinition>,
     /// The `<resources>` the preset embeds, in file order. Krita reads them
     /// only at version `5.0`, so at `2.2` this is empty.
@@ -120,7 +120,9 @@ impl Resource {
 }
 
 /// Reads a `.kpp` file of at most [`MAX_PRESET_FILE_BYTES`]. The image is not
-/// decoded, so a preset with a broken thumbnail reads.
+/// decoded, so a preset with a broken thumbnail reads. A `brush_definition`
+/// that does not read leaves [`KppPreset::brush`] `None`, because Krita loads
+/// the preset whatever that param holds.
 pub fn parse_kpp(bytes: &[u8]) -> Result<KppPreset, KritaError> {
     if bytes.len() > MAX_PRESET_FILE_BYTES {
         return Err(too_large(".kpp file", bytes.len(), MAX_PRESET_FILE_BYTES));
@@ -317,7 +319,7 @@ fn parse_preset(xml: &str, version: KppVersion) -> Result<Parts, KritaError> {
         paintop_id,
         version,
         params,
-        brush: brush_definition.map_or(Ok(None), |(text, bytes)| brush(text, bytes))?,
+        brush: brush_definition.and_then(|(text, bytes)| brush(text, bytes).ok().flatten()),
         resources,
     })
 }
@@ -670,11 +672,7 @@ pub(super) mod tests {
         let direct = parse_brush_definition(text);
         match (&in_preset, &direct) {
             (Ok(Some(a)), Ok(b)) => assert_eq!(a, b, "{text:?}"),
-            (Err(a), Err(b)) => assert_eq!(
-                std::mem::discriminant(a),
-                std::mem::discriminant(b),
-                "{text:?}: {a:?} and {b:?}"
-            ),
+            (Ok(None), Err(_)) => {}
             _ => panic!("{text:?}: parse_kpp {in_preset:?}, parse_brush_definition {direct:?}"),
         }
         direct
@@ -782,16 +780,34 @@ pub(super) mod tests {
 
     /// The zTXt text is Latin-1, so each byte past ASCII doubles in UTF-8.
     #[test]
-    fn a_brush_over_the_limit_once_decoded_is_too_large() {
+    fn a_brush_over_the_limit_once_decoded_reads_as_no_brush() {
         let content = "\u{e9}".repeat(MAX_PRESET_XML_BYTES / 4 + 1);
         let xml = format!(
             r#"<Preset paintopid="p"><param name="brush_definition"><![CDATA[{TIP}{content}]]></param></Preset>"#
         );
         assert!(xml.len() < MAX_PRESET_XML_BYTES);
-        assert!(matches!(
-            parse_kpp(&kpp("2.2", &xml)),
-            Err(KritaError::TooLarge { .. })
-        ));
+        assert_eq!(parse_kpp(&kpp("2.2", &xml)).unwrap().brush, None);
+    }
+
+    /// Krita loads a preset whatever its `brush_definition` holds, so a
+    /// preset whose brush does not read keeps its name, paintop and params.
+    #[test]
+    fn a_preset_whose_brush_does_not_read_reads_with_no_brush() {
+        for definition in [
+            r#"<Brush type="auto_brush" spacing="oops"/>"#.to_string(),
+            r#"<Brush type="auto_brush"><MaskGenerator spikes="-1"/></Brush>"#.into(),
+            r#"<!DOCTYPE x [<!ENTITY e "v">]><Brush type="png_brush" filename="&e;"/>"#.into(),
+        ] {
+            assert!(parse_brush_definition(&definition).is_err(), "{definition}");
+            let xml = format!(
+                r#"<Preset name="S" paintopid="gridbrush"><param name="brush_definition"><![CDATA[{definition}]]></param><param name="a">1</param></Preset>"#
+            );
+            let preset = parse_kpp(&kpp("2.2", &xml)).unwrap();
+            assert_eq!(preset.name, "S");
+            assert_eq!(preset.paintop_id, "gridbrush");
+            assert_eq!(preset.params["a"], ParamValue::Text("1".into()));
+            assert_eq!(preset.brush, None, "{definition}");
+        }
     }
 
     #[test]
@@ -800,10 +816,7 @@ pub(super) mod tests {
         assert!(brush_of(&["<Other/>", TIP]).unwrap().is_some());
         assert!(brush_of(&[bad_values, TIP]).unwrap().is_some());
         assert_eq!(brush_of(&[TIP, "<Other/>"]).unwrap(), None);
-        assert!(matches!(
-            brush_of(&[TIP, bad_values]),
-            Err(KritaError::Malformed(_))
-        ));
+        assert_eq!(brush_of(&[TIP, bad_values]).unwrap(), None);
     }
 
     #[test]
@@ -899,7 +912,6 @@ pub(super) mod tests {
             "<Preset paintopid=\"p\"><param name=\"a\">",
             "<Preset paintopid=\"p\"/><Preset paintopid=\"p\"/>",
             "<Preset paintopid=\"p\"><resources><resource>@@@@</resource></resources></Preset>",
-            "<Preset paintopid=\"p\"><param name=\"brush_definition\">&lt;Brush type=\"auto_brush\" spacing=\"wide\"/&gt;</param></Preset>",
             "<!DOCTYPE p [<!ENTITY e \"boom\">]><Preset paintopid=\"p\">&e;</Preset>",
         ] {
             assert!(
