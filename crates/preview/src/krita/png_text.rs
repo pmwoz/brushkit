@@ -183,6 +183,15 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn an_itxt_text_drops_one_leading_bom() {
+        let mut itxt = b"i\0\x01\0\0\0".to_vec();
+        itxt.extend(zlib("\u{feff}\u{feff}x".as_bytes()));
+        let png = png(&[(b"iTXt", &itxt), (b"tEXt", b"t\0\xef\xbb\xbfx")]);
+        assert_eq!(read(&png, "i").unwrap().unwrap(), "\u{feff}x");
+        assert_eq!(read(&png, "t").unwrap().unwrap(), "\u{ef}\u{bb}\u{bf}x");
+    }
+
+    #[test]
     fn the_last_chunk_of_a_key_wins() {
         let png = png(&[(b"tEXt", b"k\0first"), (b"tEXt", b"k\0last")]);
         assert_eq!(read(&png, "k").unwrap().unwrap(), "last");
