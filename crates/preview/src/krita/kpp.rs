@@ -125,11 +125,12 @@ impl Resource {
 /// the preset whatever that param holds.
 ///
 /// The preset and version texts come only from text chunks before the first
-/// `IDAT`, the ones Qt has read when Krita asks for them. They read
-/// simplified, as Krita reads them through Qt's `QImageReader::text`: each
-/// run of whitespace in the PNG text is one space before the XML parses. A
-/// character reference such as `&#9;` is not simplified, nor are the bytes a
-/// `bytearray` param decodes to.
+/// `IDAT`, the ones Qt has read when Krita asks for them. They are found and
+/// read as Krita reads them through Qt's `QImageReader::text`: by the key Qt
+/// derives from each keyword, so `preset:` names the preset too, and
+/// simplified, each run of whitespace in the PNG text one space before the XML
+/// parses. A character reference such as `&#9;` is not simplified, nor are the
+/// bytes a `bytearray` param decodes to.
 pub fn parse_kpp(bytes: &[u8]) -> Result<KppPreset, KritaError> {
     if bytes.len() > MAX_PRESET_FILE_BYTES {
         return Err(too_large(".kpp file", bytes.len(), MAX_PRESET_FILE_BYTES));
@@ -171,21 +172,17 @@ impl Parts {
 
 fn read(bytes: &[u8]) -> Result<Parts, KritaError> {
     let [version, preset] = png_text::find(bytes, ["version", "preset"])?;
-    let version = simplified(
-        &version
-            .ok_or_else(|| malformed(".kpp has no version text"))?
-            .read(".kpp version", 16)?,
-    );
+    let version = version
+        .ok_or_else(|| malformed(".kpp has no version text"))?
+        .read(".kpp version", 16)?;
     let version = match version.as_str() {
         "2.2" => KppVersion::V2_2,
         "5.0" => KppVersion::V5_0,
         _ => return Err(KritaError::Unsupported(format!(".kpp version {version:?}"))),
     };
-    let preset = simplified(
-        &preset
-            .ok_or_else(|| malformed(".kpp has no preset text"))?
-            .read(".kpp preset text", MAX_PRESET_XML_BYTES)?,
-    );
+    let preset = preset
+        .ok_or_else(|| malformed(".kpp has no preset text"))?
+        .read(".kpp preset text", MAX_PRESET_XML_BYTES)?;
     // Krita's own repair for presets saved with a CDATA section nested in a
     // curve.
     let preset = if preset.contains("<curve><![CDATA[") || preset.contains("]]></curve>") {
@@ -198,21 +195,6 @@ fn read(bytes: &[u8]) -> Result<Parts, KritaError> {
         Cow::Borrowed(preset.as_str())
     };
     parse_preset(&preset, version)
-}
-
-/// `text` as Qt's `QString::simplified` returns it, which
-/// `QImageReader::text` applies to a PNG text: no whitespace at either end and
-/// each run inside as one space. Qt's whitespace is `QChar::isSpace`, the same
-/// set as `char::is_whitespace`.
-fn simplified(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for word in text.split_whitespace() {
-        if !out.is_empty() {
-            out.push(' ');
-        }
-        out.push_str(word);
-    }
-    out
 }
 
 const WHAT: &str = "preset XML";
@@ -1015,6 +997,36 @@ pub(super) mod tests {
         ] {
             assert!(matches!(only_after, Err(KritaError::Malformed(_))));
         }
+    }
+
+    #[test]
+    fn version_and_preset_are_found_by_the_keys_qt_derives_from_keywords() {
+        let text = |key: &str, value: &str| [key.as_bytes(), b"\0", value.as_bytes()].concat();
+        let preset = |key: &str, name: &str| {
+            text(
+                key,
+                &format!(r#"<Preset name="{name}" paintopid="paintbrush"/>"#),
+            )
+        };
+        let read = |texts: &[Vec<u8>]| {
+            let mut chunks: Vec<(&[u8; 4], &[u8])> =
+                vec![(b"IHDR", &[0, 0, 0, 1, 0, 0, 0, 1, 8, 0, 0, 0, 0])];
+            chunks.extend(texts.iter().map(|t| (b"tEXt", t.as_slice())));
+            parse_kpp(&png(&chunks))
+        };
+        let colon = read(&[text("version:", "5.0"), preset("preset:", "Colon")]).unwrap();
+        assert_eq!(
+            (colon.version, colon.name.as_str()),
+            (KppVersion::V5_0, "Colon")
+        );
+        let space = read(&[
+            text("version", "5.0"),
+            preset("preset", "Exact"),
+            preset("pre set", "Space"),
+        ]);
+        assert_eq!(space.unwrap().name, "Exact");
+        let version_x = read(&[text("version:x", "5.0"), preset("preset", "VersionX")]);
+        assert!(matches!(version_x, Err(KritaError::Unsupported(_))));
     }
 
     #[test]

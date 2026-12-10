@@ -9,19 +9,30 @@ const SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
 
 /// One `tEXt`, `zTXt` or `iTXt` chunk, the bytes after its keyword.
 #[derive(Clone, Copy)]
-pub(super) enum TextChunk<'a> {
+enum TextChunk<'a> {
     Text(&'a [u8]),
     Compressed(&'a [u8]),
     International(&'a [u8]),
 }
 
-/// For each of `keys`, the last text chunk with that keyword before the first
-/// `IDAT`. Qt has read only those when asked for a text before it decodes the
-/// image, and keeps the last value of a repeated key.
+/// One pair of Qt's description, as `qt_getImageTextFromDescription` reads
+/// it: `line`, then ": " and the text of `chunk` when the pair holds it.
+#[derive(Clone, Copy)]
+pub(super) struct QtText<'a> {
+    line: &'a [u8],
+    chunk: Option<TextChunk<'a>>,
+}
+
+/// For each of `keys`, its text as Qt's `QImageReader::text` returns it
+/// before it decodes the image. Qt has read only the text chunks before the
+/// first `IDAT` then. Its `QPngHandler` joins them into one description of
+/// `keyword: text` pairs, the text simplified, with a blank line between
+/// pairs. `qt_getImageTextFromDescription` splits that on blank lines and
+/// keeps the last value of a repeated key.
 pub(super) fn find<'a, const N: usize>(
     png: &'a [u8],
     keys: [&str; N],
-) -> Result<[Option<TextChunk<'a>>; N], KritaError> {
+) -> Result<[Option<QtText<'a>>; N], KritaError> {
     let mut rest = png
         .strip_prefix(SIGNATURE)
         .ok_or_else(|| malformed("not a PNG"))?;
@@ -54,20 +65,94 @@ pub(super) fn find<'a, const N: usize>(
         };
         // libpng drops a text chunk whose keyword has no terminator.
         if let Some((keyword, text)) = split_nul(data) {
-            if let Some(i) = keys.iter().position(|key| key.as_bytes() == keyword) {
-                found[i] = Some(chunk(text));
+            let mut keep = |text: QtText<'a>| {
+                let key = text.key();
+                if let Some(i) = keys.iter().position(|k| Some(k.as_bytes()) == key) {
+                    found[i] = Some(text);
+                }
+            };
+            let mut line = keyword;
+            while let Some(blank) = line.windows(2).position(|w| w == b"\n\n") {
+                keep(QtText {
+                    line: &line[..blank],
+                    chunk: None,
+                });
+                line = &line[blank + 2..];
             }
+            keep(QtText {
+                line,
+                chunk: Some(chunk(text)),
+            });
         }
         rest = &rest[end..];
     }
     Ok(found)
 }
 
+impl<'a> QtText<'a> {
+    fn pair(&self) -> impl Iterator<Item = &'a u8> {
+        let join: &'static [u8] = if self.chunk.is_some() { b": " } else { b"" };
+        self.line.iter().chain(join)
+    }
+
+    /// The pair up to its first `:`, or the whole pair when there is none.
+    /// `None` for a pair with a space before its first `:` or with a `:` and
+    /// no space, which Qt keeps as `Description`.
+    fn key(&self) -> Option<&'a [u8]> {
+        let colon = self.pair().position(|&b| b == b':');
+        let space = self.pair().position(|&b| b == b' ');
+        match colon {
+            Some(colon) if space.is_none_or(|space| space < colon) => None,
+            _ => Some(&self.line[..colon.unwrap_or(self.line.len())]),
+        }
+    }
+
+    /// The pair from two characters after its first `:`, or from its second
+    /// character when there is none, as Qt's `mid(index + 2)` reads with an
+    /// index of -1.
+    pub(super) fn read(&self, what: &str, limit: usize) -> Result<String, KritaError> {
+        let colon = self.pair().position(|&b| b == b':');
+        let lead = || self.pair().skip(colon.map_or(1, |colon| colon + 2));
+        let lead_len = lead().count();
+        if lead_len > limit {
+            return Err(too_large(what, lead_len, limit));
+        }
+        let lead: String = lead().map(|&b| char::from(b)).collect();
+        let Some(chunk) = self.chunk else {
+            return Ok(simplified(&lead));
+        };
+        let text = match chunk.read(what, limit - lead_len) {
+            Err(KritaError::TooLarge { size, .. }) => {
+                return Err(too_large(what, size + lead_len as u64, limit))
+            }
+            text => simplified(&text?),
+        };
+        if lead.is_empty() {
+            return Ok(text);
+        }
+        Ok(simplified(&(lead + &text)))
+    }
+}
+
+/// `text` as Qt's `QString::simplified` returns it: no whitespace at either
+/// end and each run inside as one space. Qt's whitespace is `QChar::isSpace`,
+/// the same set as `char::is_whitespace`.
+fn simplified(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for word in text.split_whitespace() {
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(word);
+    }
+    out
+}
+
 impl TextChunk<'_> {
     /// The chunk's text, at most `limit` bytes before decoding. `tEXt` and
     /// `zTXt` are Latin-1 and `iTXt` is UTF-8 without a leading BOM, as Qt's
     /// `QString::fromUtf8` reads them.
-    pub(super) fn read(self, what: &str, limit: usize) -> Result<String, KritaError> {
+    fn read(self, what: &str, limit: usize) -> Result<String, KritaError> {
         match self {
             TextChunk::Text(text) => {
                 if text.len() > limit {
@@ -203,6 +288,53 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn keys_and_values_are_the_ones_qimagereader_text_derives() {
+        // The expected texts are what Qt 5.15.7's QImageReader::text returned
+        // for the same keywords.
+        type Texts<'a> = &'a [(&'a [u8], &'a [u8])];
+        let cases: [(Texts, Option<&str>); 16] = [
+            (&[(b"preset:", b"P")], Some("P")),
+            (&[(b"preset:x", b"P")], Some(": P")),
+            (&[(b"preset:\xe9", b"P")], Some(": P")),
+            (&[(b"preset:a b", b"P")], Some("b: P")),
+            (&[(b"preset:", b"  \n<P\n\n a>\t ")], Some("<P a>")),
+            (&[(b"pre set", b"S")], None),
+            (&[(b"preset", b"E"), (b"pre set", b"S")], Some("E")),
+            (&[(b"preset", b"E"), (b"preset ", b"S")], Some("E")),
+            (&[(b"preset", b"E"), (b"preset:", b"L")], Some("L")),
+            (&[(b"preset", b"E"), (b":preset", b"L")], Some("E")),
+            (&[(b"x\n\npreset", b"P")], Some("P")),
+            (&[(b"\n\npreset", b"P")], Some("P")),
+            (&[(b"preset", b"E"), (b"preset\n\nx", b"v")], Some("reset")),
+            (&[(b"preset", b"E"), (b"preset\n\n\n", b"v")], Some("reset")),
+            (
+                &[(b"preset", b"E"), (b"preset: Piece\n\nx", b"v")],
+                Some("Piece"),
+            ),
+            (&[(b"preset", b"E"), (b"preset:y\n\nx", b"v")], Some("E")),
+        ];
+        for (texts, expected) in cases {
+            let chunks: Vec<Vec<u8>> = texts
+                .iter()
+                .map(|(k, t)| [k, &b"\0"[..], t].concat())
+                .collect();
+            let chunks: Vec<_> = chunks.iter().map(|c| (b"tEXt", c.as_slice())).collect();
+            let png = png(&chunks);
+            assert_eq!(
+                read(&png, "preset").unwrap().as_deref(),
+                expected,
+                "{:?}",
+                texts
+                    .iter()
+                    .map(|(keyword, _)| latin1(keyword))
+                    .collect::<Vec<_>>()
+            );
+        }
+        let png = png(&[(b"tEXt", b"version:x\x005.0")]);
+        assert_eq!(read(&png, "version").unwrap().unwrap(), ": 5.0");
+    }
+
+    #[test]
     fn chunks_after_iend_are_not_read() {
         let mut bytes = png(&[]);
         bytes.extend_from_slice(&png(&[(b"tEXt", b"k\0v")])[8..]);
@@ -219,6 +351,17 @@ pub(super) mod tests {
         for png in [png(&[(b"tEXt", &text)]), png(&[(b"zTXt", &ztxt)])] {
             assert!(matches!(read(&png, "k"), Err(KritaError::TooLarge { .. })));
         }
+        let tail = [b"k:x".as_slice(), &[b'a'; 59], b"\0", &[b'b'; 4]].concat();
+        let fits = [b"k:x".as_slice(), &[b'a'; 59], b"\0", &[b'b'; 3]].concat();
+        let too_large = read(&png(&[(b"tEXt", &tail)]), "k");
+        assert!(matches!(
+            too_large,
+            Err(KritaError::TooLarge { size: 65, .. })
+        ));
+        assert_eq!(
+            read(&png(&[(b"tEXt", &fits)]), "k").unwrap().unwrap().len(),
+            64
+        );
     }
 
     #[test]
