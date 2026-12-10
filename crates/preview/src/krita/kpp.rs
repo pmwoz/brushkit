@@ -899,6 +899,33 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn the_preset_text_reads_simplified_as_qimagereader_text_returns_it() {
+        // zTXt is Latin-1, so 0xA0 and 0x85 are U+00A0 and U+0085, both
+        // `QChar::isSpace`.
+        let xml = b"\n<Preset name=\"Two  spaces\" paintopid=\"p\">\n\t\
+                    <param name=\"a\" type=\"string\"><![CDATA[  x\t\ty \n z\t]]></param>\n\
+                    <param name=\"b\" type=\"string\"><![CDATA[x\xa0\x85y]]></param>\n\
+                    <param name=\"c\" type=\"string\">&#9;&#32;&#32;x</param>\n</Preset>\n";
+        let mut preset_chunk = b"preset\0\0".to_vec();
+        preset_chunk.extend(zlib(xml));
+        let bytes = png(&[
+            (b"IHDR", &[0, 0, 0, 1, 0, 0, 0, 1, 8, 0, 0, 0, 0]),
+            (b"tEXt", b"version\0 2.2\t"),
+            (b"zTXt", &preset_chunk),
+        ]);
+        let preset = parse_kpp(&bytes).unwrap();
+        assert_eq!(preset.version, KppVersion::V2_2);
+        assert_eq!(preset.name, "Two spaces");
+        for (param, text) in [("a", " x y z "), ("b", "x y"), ("c", "\t  x")] {
+            assert_eq!(
+                preset.params[param],
+                ParamValue::Text(text.into()),
+                "{param}"
+            );
+        }
+    }
+
+    #[test]
     fn rejects_bad_presets() {
         let preset = |xml: &str| parse_kpp(&kpp("5.0", xml));
         assert!(matches!(
