@@ -562,4 +562,45 @@ mod tests {
         let full = run(&bytes, Take::All, MAX_PREVIEW_BYTES);
         assert!(full.entries.iter().all(|entry| entry.thumbnail.is_some()));
     }
+
+    #[test]
+    fn first_available_charges_the_thumbnails_it_skips() {
+        let unread = kpp_file(
+            "2.2",
+            r#"<Preset name="u" paintopid="gridbrush"><param name="brush_definition"><![CDATA[<Brush type="auto_brush" spacing="oops"/>]]></param></Preset>"#,
+        );
+        let deform = preset("d", false);
+        let bytes = bundle_of(&[unread.clone(), deform.clone(), preset("t", true)]);
+        let budget = unread.len() + deform.len();
+
+        let all = run(&bytes, Take::All, budget);
+        let kept: Vec<(Option<&UnavailableReason>, bool)> = all
+            .entries
+            .iter()
+            .map(|entry| {
+                let reason = match &entry.tip {
+                    TipPreview::Unavailable(reason) => Some(reason),
+                    TipPreview::Available(_) => None,
+                };
+                (reason, entry.thumbnail.is_some())
+            })
+            .collect();
+        let no_tip = |paintop: &str| UnavailableReason::NoTipShape {
+            paintop: paintop.to_string(),
+        };
+        assert_eq!(
+            kept,
+            [
+                (Some(&no_tip("gridbrush")), true),
+                (Some(&no_tip("deformbrush")), true),
+                (Some(&UnavailableReason::OverBudget), false),
+            ]
+        );
+        let first = run(&bytes, Take::FirstAvailable(1), budget);
+        assert!(first.entries.is_empty());
+
+        let full = run(&bytes, Take::FirstAvailable(1), MAX_PREVIEW_BYTES);
+        let indices: Vec<usize> = full.entries.iter().map(|entry| entry.index).collect();
+        assert_eq!(indices, [2]);
+    }
 }
