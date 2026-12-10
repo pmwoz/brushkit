@@ -125,10 +125,9 @@ impl Resource {
 /// the preset whatever that param holds.
 ///
 /// The preset and version texts read simplified, as Krita reads them through
-/// Qt's `QImageReader::text`: each run of whitespace is one space, before
-/// the XML parses. So a param, the name and the brush definition hold no tab
-/// or run of whitespace, except one written as a character reference such as
-/// `&#9;`.
+/// Qt's `QImageReader::text`: each run of whitespace in the PNG text is one
+/// space before the XML parses. A character reference such as `&#9;` is not
+/// simplified, nor are the bytes a `bytearray` param decodes to.
 pub fn parse_kpp(bytes: &[u8]) -> Result<KppPreset, KritaError> {
     if bytes.len() > MAX_PRESET_FILE_BYTES {
         return Err(too_large(".kpp file", bytes.len(), MAX_PRESET_FILE_BYTES));
