@@ -125,28 +125,18 @@ pub(super) fn read_brush(text: &str) -> Result<Option<BrushDefinition>, KritaErr
         .split(['\u{fffe}', '\u{ffff}'])
         .next()
         .unwrap_or_default();
-    let mut s = Scan {
-        rest: text,
-        declared_entities: BTreeSet::new(),
-    };
-    loop {
-        s.space();
-        let at_start = s.rest.len() == text.len();
-        let read = if s.eat("<!--") {
-            s.comment()
-        } else if s.eat("<?") {
-            s.instruction(at_start)
-        } else if s.eat("<!DOCTYPE") {
-            s.doctype()
-        } else if s.eat("<") {
-            return s.brush();
-        } else {
-            false
-        };
-        if !read {
-            return Ok(None);
-        }
+    let mut s = Scan::new(text);
+    if !(s.prolog() && s.eat("<")) {
+        return Ok(None);
     }
+    s.brush()
+}
+
+/// `text` from the `<` of its root element on, or `None` when
+/// `QDomDocument::setContent` fails before the root.
+pub(super) fn after_prolog(text: &str) -> Option<&str> {
+    let mut s = Scan::new(text);
+    s.prolog().then_some(s.rest)
 }
 
 struct Scan<'a> {
@@ -155,6 +145,36 @@ struct Scan<'a> {
 }
 
 impl<'a> Scan<'a> {
+    fn new(text: &'a str) -> Self {
+        Scan {
+            rest: text,
+            declared_entities: BTreeSet::new(),
+        }
+    }
+
+    fn prolog(&mut self) -> bool {
+        let len = self.rest.len();
+        loop {
+            self.space();
+            let at_start = self.rest.len() == len;
+            let read = if self.eat("<!--") {
+                self.comment()
+            } else if self.eat("<?") {
+                self.instruction(at_start)
+            } else if self.eat("<!DOCTYPE") {
+                self.doctype()
+            } else {
+                return self
+                    .rest
+                    .strip_prefix('<')
+                    .is_some_and(|tag| name_len(tag) > 0);
+            };
+            if !read {
+                return false;
+            }
+        }
+    }
+
     fn eat(&mut self, prefix: &str) -> bool {
         self.rest
             .strip_prefix(prefix)

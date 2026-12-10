@@ -1,7 +1,7 @@
 //! Krita presets, `.kpp`: a PNG whose image is the thumbnail and whose text
 //! chunks carry the preset.
 
-use super::brush::{read_brush, BrushDefinition, Tip};
+use super::brush::{after_prolog, read_brush, BrushDefinition, Tip};
 use super::xml::{self, attributes, Text};
 use super::{malformed, png_text, too_large, KritaError};
 use base64::alphabet::STANDARD;
@@ -208,12 +208,10 @@ enum Open {
 /// Reads `<Preset>`: its attributes, its `<param>` children and, at version
 /// `5.0`, the `<resource>` children of its first `<resources>`. Other
 /// elements are skipped. The root's name is not checked, as Krita does not
-/// check it. A leading BOM fails, as it fails `QDomDocument::setContent`,
-/// where quick-xml would skip it.
+/// check it. The prolog is read as `QDomDocument::setContent` reads it, so
+/// a leading BOM or text before the root fails.
 fn parse_preset(xml: &str, version: KppVersion) -> Result<Parts, KritaError> {
-    if xml.starts_with('\u{feff}') {
-        return Err(malformed("preset XML starts with a BOM"));
-    }
+    let xml = after_prolog(xml).ok_or_else(|| malformed("preset XML fails before its root"))?;
     let mut reader = Reader::from_str(xml);
     let mut depth = 0usize;
     let mut root = None;
@@ -969,6 +967,58 @@ pub(super) mod tests {
             read("5.0", &format!("\u{feff}{PRESET}")),
             Err(KritaError::Malformed(_))
         ));
+    }
+
+    /// Qt 5.15.7's `QDomDocument::setContent` fails each text of the first
+    /// list and reads the others, once `QImageReader::text` returns them.
+    #[test]
+    fn content_before_the_root_fails_as_qdom_fails_it() {
+        const PRESET: &str = r#"<Preset name="P" paintopid="paintbrush"/>"#;
+        let read = |prolog: &str| {
+            let text = format!("{prolog}{PRESET}");
+            let chunk = [b"preset\0\x01\0\0\0".as_slice(), &zlib(text.as_bytes())].concat();
+            parse_kpp(&png(&[
+                (b"IHDR", &[0, 0, 0, 1, 0, 0, 0, 1, 8, 0, 0, 0, 0]),
+                (b"tEXt", b"version\x005.0"),
+                (b"iTXt", &chunk),
+            ]))
+        };
+        for prolog in [
+            "x ",
+            ": ",
+            "<?xml version=\"1.0\"?>\u{feff}",
+            "\u{feff}\u{200b}",
+            "\u{200b}",
+            "<!-- c -->x",
+            "&#120;",
+            "&#32;",
+            "&amp;",
+            "<![CDATA[x]]>",
+            "<![CDATA[]]>",
+            "<?xml version=\"1.0\"?><?xml version=\"1.0\"?>",
+            "<?xml?>",
+            "<!--c--><?xml version=\"1.0\"?>",
+            "<!-- a--b -->",
+        ] {
+            assert!(
+                matches!(read(prolog), Err(KritaError::Malformed(_))),
+                "{prolog:?}"
+            );
+        }
+        for prolog in [
+            " ",
+            "<?xml version=\"1.0\"?> ",
+            "<?xml version=\"1.0\"?>\u{a0}",
+            "<!-- c -->",
+            "<?pi x?>",
+            "<!DOCTYPE Preset>",
+            r#"<!DOCTYPE Preset [<!ENTITY e ">">]>"#,
+            "<!DOCTYPE Preset [<!-- a > b -->]>",
+            "<!DOCTYPE Preset [<?pi a > b?>]>",
+            r#"<!DOCTYPE Preset SYSTEM "a>b">"#,
+        ] {
+            assert_eq!(read(prolog).unwrap().name, "P", "{prolog:?}");
+        }
     }
 
     #[test]
