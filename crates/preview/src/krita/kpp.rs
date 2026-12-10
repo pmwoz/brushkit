@@ -124,9 +124,10 @@ impl Resource {
 /// that does not read leaves [`KppPreset::brush`] `None`, because Krita loads
 /// the preset whatever that param holds.
 ///
-/// The preset and version texts read simplified, as Krita reads them through
-/// Qt's `QImageReader::text`: each run of whitespace in the PNG text is one
-/// space before the XML parses. A character reference such as `&#9;` is not
+/// The preset and version texts come only from text chunks before the first
+/// `IDAT`, the ones Qt has read when Krita asks for them. They read
+/// simplified, as Krita reads them through Qt's `QImageReader::text`: each
+/// run of whitespace in the PNG text is one space before the XML parses. A character reference such as `&#9;` is not
 /// simplified, nor are the bytes a `bytearray` param decodes to.
 pub fn parse_kpp(bytes: &[u8]) -> Result<KppPreset, KritaError> {
     if bytes.len() > MAX_PRESET_FILE_BYTES {
