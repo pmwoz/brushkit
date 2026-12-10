@@ -2,7 +2,9 @@
 //! image. A `.kpp` keeps its preset in them.
 
 use super::{malformed, too_large, KritaError};
-use flate2::read::ZlibDecoder;
+use flate2::bufread::ZlibDecoder;
+use flate2::Crc;
+use std::borrow::Cow;
 use std::io::Read;
 
 const SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
@@ -29,14 +31,21 @@ pub(super) struct QtText<'a> {
 /// `keyword: text` pairs, the text simplified, with a blank line between
 /// pairs. `qt_getImageTextFromDescription` splits that on blank lines and
 /// keeps the last value of a repeated key.
+///
+/// libpng drops a text chunk with a wrong CRC and one whose text does not
+/// decode. The decode checks share `budget` inflated bytes, and a text whose
+/// fault they do not reach counts as decoding. Pass at least the largest
+/// limit the texts are read with.
 pub(super) fn find<'a, const N: usize>(
     png: &'a [u8],
     keys: [&str; N],
+    mut budget: usize,
 ) -> Result<[Option<QtText<'a>>; N], KritaError> {
     let mut rest = png
         .strip_prefix(SIGNATURE)
         .ok_or_else(|| malformed("not a PNG"))?;
     let mut found = [None; N];
+    let mut decoder = ZlibDecoder::new(&[][..]);
     while !rest.is_empty() {
         let truncated = || {
             malformed(format!(
@@ -63,12 +72,20 @@ pub(super) fn find<'a, const N: usize>(
                 continue;
             }
         };
+        let mut crc = Crc::new();
+        crc.update(&rest[4..end - 4]);
+        let crc_matches = crc.sum().to_be_bytes() == rest[end - 4..end];
         // libpng drops a text chunk whose keyword has no terminator.
-        if let Some((keyword, text)) = split_nul(data) {
+        if let Some((keyword, text)) = split_nul(data).filter(|_| crc_matches) {
+            let chunk = chunk(text);
+            let mut corrupt = None;
             let mut keep = |text: QtText<'a>| {
                 let key = text.key();
                 if let Some(i) = keys.iter().position(|k| Some(k.as_bytes()) == key) {
-                    found[i] = Some(text);
+                    if !*corrupt.get_or_insert_with(|| chunk.is_corrupt(&mut decoder, &mut budget))
+                    {
+                        found[i] = Some(text);
+                    }
                 }
             };
             let mut line = keyword;
@@ -81,7 +98,7 @@ pub(super) fn find<'a, const N: usize>(
             }
             keep(QtText {
                 line,
-                chunk: Some(chunk(text)),
+                chunk: Some(chunk),
             });
         }
         rest = &rest[end..];
@@ -148,48 +165,72 @@ fn simplified(text: &str) -> String {
     out
 }
 
-impl TextChunk<'_> {
+enum Payload<'a> {
+    Plain(&'a [u8]),
+    Zlib(&'a [u8]),
+}
+
+impl<'a> TextChunk<'a> {
+    fn payload(self) -> Result<Payload<'a>, &'static str> {
+        match self {
+            TextChunk::Text(text) => Ok(Payload::Plain(text)),
+            TextChunk::Compressed(data) => match data.split_first() {
+                Some((0, stream)) => Ok(Payload::Zlib(stream)),
+                _ => Err("unknown zTXt compression"),
+            },
+            TextChunk::International(data) => {
+                let (flags, rest) = data.split_at_checked(2).ok_or("iTXt is truncated")?;
+                let (_language, rest) = split_nul(rest).ok_or("iTXt is truncated")?;
+                let (_translated, text) = split_nul(rest).ok_or("iTXt is truncated")?;
+                match flags {
+                    [0, _] => Ok(Payload::Plain(text)),
+                    [1, 0] => Ok(Payload::Zlib(text)),
+                    _ => Err("unknown iTXt compression"),
+                }
+            }
+        }
+    }
+
+    fn is_corrupt(self, decoder: &mut ZlibDecoder<&'a [u8]>, budget: &mut usize) -> bool {
+        match self.payload() {
+            Ok(Payload::Plain(_)) => false,
+            Ok(Payload::Zlib(stream)) => {
+                let mut inflated = 0;
+                let result = inflate_with(decoder, stream, "", *budget, |bytes| {
+                    inflated += bytes.len()
+                });
+                *budget -= inflated;
+                matches!(result, Err(KritaError::Malformed(_)))
+            }
+            Err(_) => true,
+        }
+    }
+
     /// The chunk's text, at most `limit` bytes before decoding. `tEXt` and
     /// `zTXt` are Latin-1 and `iTXt` is UTF-8 without a leading BOM, as Qt's
     /// `QString::fromUtf8` reads them.
     fn read(self, what: &str, limit: usize) -> Result<String, KritaError> {
-        match self {
-            TextChunk::Text(text) => {
+        let bytes = match self
+            .payload()
+            .map_err(|e| malformed(format!("{what}: {e}")))?
+        {
+            Payload::Plain(text) => {
                 if text.len() > limit {
                     return Err(too_large(what, text.len(), limit));
                 }
-                Ok(latin1(text))
+                Cow::Borrowed(text)
             }
-            TextChunk::Compressed(data) => match data.split_first() {
-                Some((0, stream)) => Ok(latin1(&inflate(stream, what, limit)?)),
-                _ => Err(malformed(format!("{what}: unknown zTXt compression"))),
-            },
-            TextChunk::International(data) => {
-                let (flags, rest) = data
-                    .split_at_checked(2)
-                    .ok_or_else(|| malformed(format!("{what}: iTXt is truncated")))?;
-                let (_language, rest) = split_nul(rest)
-                    .ok_or_else(|| malformed(format!("{what}: iTXt is truncated")))?;
-                let (_translated, text) = split_nul(rest)
-                    .ok_or_else(|| malformed(format!("{what}: iTXt is truncated")))?;
-                let text = match flags {
-                    [0, _] => {
-                        if text.len() > limit {
-                            return Err(too_large(what, text.len(), limit));
-                        }
-                        text.to_vec()
-                    }
-                    [1, 0] => inflate(text, what, limit)?,
-                    _ => return Err(malformed(format!("{what}: unknown iTXt compression"))),
-                };
-                let mut text = String::from_utf8(text)
-                    .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
-                if text.starts_with('\u{feff}') {
-                    text.remove(0);
-                }
-                Ok(text)
-            }
+            Payload::Zlib(stream) => Cow::Owned(inflate(stream, what, limit)?),
+        };
+        let TextChunk::International(_) = self else {
+            return Ok(latin1(&bytes));
+        };
+        let mut text = String::from_utf8(bytes.into_owned())
+            .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
+        if text.starts_with('\u{feff}') {
+            text.remove(0);
         }
+        Ok(text)
     }
 }
 
@@ -206,20 +247,37 @@ fn latin1(bytes: &[u8]) -> String {
 /// while the output fits, so it never holds more than `limit` bytes of
 /// capacity when `limit` is a power of two.
 fn inflate(stream: &[u8], what: &str, limit: usize) -> Result<Vec<u8>, KritaError> {
-    let mut decoder = ZlibDecoder::new(stream);
     let mut out = Vec::new();
-    let mut chunk = [0; 32 * 1024];
+    let decoder = &mut ZlibDecoder::new(stream);
+    inflate_with(decoder, stream, what, limit, |bytes| {
+        out.extend_from_slice(bytes)
+    })?;
+    Ok(out)
+}
+
+fn inflate_with<'s>(
+    decoder: &mut ZlibDecoder<&'s [u8]>,
+    stream: &'s [u8],
+    what: &str,
+    limit: usize,
+    mut take: impl FnMut(&[u8]),
+) -> Result<(), KritaError> {
+    decoder.reset(stream);
+    let mut chunk = [0; 4 * 1024];
+    let mut len = 0;
     loop {
+        let room = chunk.len().min((limit - len).saturating_add(1));
         let n = decoder
-            .read(&mut chunk)
+            .read(&mut chunk[..room])
             .map_err(|e| malformed(format!("{what}: {e}")))?;
         if n == 0 {
-            return Ok(out);
+            return Ok(());
         }
-        if out.len() + n > limit {
-            return Err(too_large(what, out.len() + n, limit));
+        if len + n > limit {
+            return Err(too_large(what, len + n, limit));
         }
-        out.extend_from_slice(&chunk[..n]);
+        len += n;
+        take(&chunk[..n]);
     }
 }
 
@@ -235,21 +293,35 @@ pub(super) mod tests {
         encoder.finish().unwrap()
     }
 
-    /// A PNG signature, `chunks` as `(type, data)` and `IEND`. The CRCs are
-    /// zero: the reader does not check them.
     pub(in crate::krita) fn png(chunks: &[(&[u8; 4], &[u8])]) -> Vec<u8> {
         let mut out = SIGNATURE.to_vec();
         for (kind, data) in chunks.iter().copied().chain([(b"IEND", &[][..])]) {
             out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+            let mut crc = flate2::Crc::new();
+            crc.update(kind);
+            crc.update(data);
             out.extend_from_slice(kind);
             out.extend_from_slice(data);
-            out.extend_from_slice(&[0; 4]);
+            out.extend_from_slice(&crc.sum().to_be_bytes());
         }
         out
     }
 
+    pub(in crate::krita) fn bad_last_crc(mut png: Vec<u8>, kind: &[u8; 4]) -> Vec<u8> {
+        let (mut at, mut crc) = (SIGNATURE.len(), None);
+        while at < png.len() {
+            let len = u32::from_be_bytes(png[at..at + 4].try_into().unwrap()) as usize;
+            if &png[at + 4..at + 8] == kind {
+                crc = Some(at + 8 + len);
+            }
+            at += 12 + len;
+        }
+        png[crc.unwrap()] ^= 1;
+        png
+    }
+
     fn read(png: &[u8], key: &str) -> Result<Option<String>, KritaError> {
-        let [chunk] = find(png, [key])?;
+        let [chunk] = find(png, [key], 64)?;
         chunk.map(|c| c.read(key, 64)).transpose()
     }
 
@@ -369,21 +441,40 @@ pub(super) mod tests {
         let ok = png(&[(b"tEXt", b"k\0v")]);
         let mut huge = ok.clone();
         huge[8..12].copy_from_slice(&u32::MAX.to_be_bytes());
-        let mut bad_method = b"k\0\x01".to_vec();
-        bad_method.extend(zlib(b"v"));
         for bad in [
             b"not a png".to_vec(),
             ok[..ok.len() - 13].to_vec(),
             ok[..12].to_vec(),
             huge,
-            png(&[(b"zTXt", &bad_method)]),
-            png(&[(b"zTXt", b"k\0\0not zlib")]),
-            png(&[(b"iTXt", b"k\0\x01")]),
         ] {
             assert!(
                 matches!(read(&bad, "k"), Err(KritaError::Malformed(_))),
                 "{bad:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_text_libpng_drops_is_not_found() {
+        let mut bad_method = b"k\0\x01".to_vec();
+        bad_method.extend(zlib(b"v"));
+        for dropped in [
+            bad_last_crc(png(&[(b"tEXt", b"k\0v")]), b"tEXt"),
+            png(&[(b"zTXt", &bad_method)]),
+            png(&[(b"zTXt", b"k\0\0not zlib")]),
+            png(&[(b"iTXt", b"k\0\x01")]),
+        ] {
+            assert_eq!(read(&dropped, "k").unwrap(), None, "{dropped:?}");
+        }
+    }
+
+    #[test]
+    fn the_decode_checks_share_one_limit() {
+        let stream = zlib(&[b'a'; 40]);
+        let cut = [b"k\0\0".as_slice(), &stream[..stream.len() - 4]].concat();
+        let once = png(&[(b"tEXt", b"k\0v"), (b"zTXt", &cut)]);
+        assert_eq!(read(&once, "k").unwrap().unwrap(), "v");
+        let twice = png(&[(b"tEXt", b"k\0v"), (b"zTXt", &cut), (b"zTXt", &cut)]);
+        assert!(matches!(read(&twice, "k"), Err(KritaError::Malformed(_))));
     }
 }

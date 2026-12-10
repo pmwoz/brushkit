@@ -171,7 +171,7 @@ impl Parts {
 }
 
 fn read(bytes: &[u8]) -> Result<Parts, KritaError> {
-    let [version, preset] = png_text::find(bytes, ["version", "preset"])?;
+    let [version, preset] = png_text::find(bytes, ["version", "preset"], MAX_PRESET_XML_BYTES)?;
     let version = version
         .ok_or_else(|| malformed(".kpp has no version text"))?
         .read(".kpp version", 16)?;
@@ -409,7 +409,7 @@ fn base64(text: &str, what: &str) -> Result<Vec<u8>, KritaError> {
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
-    use crate::krita::png_text::tests::{png, zlib};
+    use crate::krita::png_text::tests::{bad_last_crc, png, zlib};
     use crate::krita::{parse_brush_definition, MaskShape};
 
     /// A `.kpp` of `version` whose `preset` is a zTXt chunk, as Krita writes.
@@ -996,6 +996,66 @@ pub(super) mod tests {
             read(&[(b"tEXt", &first), (b"IDAT", b"pixels"), (b"tEXt", &version)]),
         ] {
             assert!(matches!(only_after, Err(KritaError::Malformed(_))));
+        }
+    }
+
+    #[test]
+    fn a_text_chunk_libpng_drops_leaves_the_earlier_text() {
+        // Qt 5.15.7's QImageReader::text returned what the test expects for
+        // each of these chunk sequences in a 1x1 gray image.
+        let preset = |key: &[u8], name: &str| {
+            let xml = format!(r#"<Preset name="{name}" paintopid="paintbrush"/>"#);
+            [key, b"\0", xml.as_bytes()].concat()
+        };
+        let late = zlib(br#"<Preset name="Late" paintopid="paintbrush"/>"#);
+        let corrupt = b"\x78\x9c\xff\xff\xff\xff not deflate".as_slice();
+        let ztxt = |key: &[u8], method: u8, stream: &[u8]| [key, b"\0", &[method], stream].concat();
+        let read = |first: &[u8], last: (&[u8; 4], &[u8]), bad_crc: bool| {
+            let mut bytes = png(&[
+                (b"IHDR", &[0, 0, 0, 1, 0, 0, 0, 1, 8, 0, 0, 0, 0]),
+                (b"tEXt", b"version\x005.0"),
+                (b"tEXt", first),
+                last,
+                (b"IDAT", &zlib(&[0, 0])),
+            ]);
+            if bad_crc {
+                bytes = bad_last_crc(bytes, last.0);
+            }
+            parse_kpp(&bytes)
+        };
+        let first = preset(b"preset", "First");
+        let dropped: [(&[u8; 4], Vec<u8>, bool); 12] = [
+            (b"tEXt", preset(b"preset", "Late"), true),
+            (b"zTXt", ztxt(b"preset", 0, &late), true),
+            (b"tEXt", b"preset\n\nx\0v".to_vec(), true),
+            (b"tEXt", b"version\x002.2".to_vec(), true),
+            (b"zTXt", ztxt(b"preset", 0, corrupt), false),
+            (b"zTXt", ztxt(b"preset", 0, &late[..late.len() - 8]), false),
+            (b"zTXt", ztxt(b"preset", 0, b""), false),
+            (b"zTXt", ztxt(b"preset", 1, &late), false),
+            (b"zTXt", ztxt(b"preset\n\nx", 0, corrupt), false),
+            (b"iTXt", [b"preset\0\x01\0\0\0", corrupt].concat(), false),
+            (b"iTXt", [b"preset\0\x02\0\0\0", &late[..]].concat(), false),
+            (b"iTXt", b"preset\0\x01".to_vec(), false),
+        ];
+        for (kind, last, bad_crc) in dropped {
+            let preset = read(&first, (kind, &last), bad_crc).unwrap();
+            assert_eq!(
+                (preset.version, preset.name.as_str()),
+                (KppVersion::V5_0, "First"),
+                "{}",
+                String::from_utf8_lossy(&last)
+            );
+        }
+        let trailing = [&late[..], b"junk"].concat();
+        let kept = read(&first, (b"zTXt", &ztxt(b"preset", 0, &trailing)), false);
+        assert_eq!(kept.unwrap().name, "Late");
+        let no_preset = [
+            read(b"x\0", (b"tEXt", &preset(b"preset", "Late")), true),
+            read(b"x\0", (b"zTXt", &ztxt(b"preset", 0, corrupt)), false),
+        ];
+        for read in no_preset {
+            assert!(matches!(read, Err(KritaError::Malformed(_))));
         }
     }
 
