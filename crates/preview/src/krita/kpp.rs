@@ -965,7 +965,6 @@ pub(super) mod tests {
             read(" \u{feff}5.0", PRESET),
             Err(KritaError::Unsupported(_))
         ));
-        // `QDomDocument::setContent` fails on the BOM the decode leaves.
         assert!(matches!(
             read("5.0", &format!("\u{feff}{PRESET}")),
             Err(KritaError::Malformed(_))
