@@ -109,8 +109,7 @@ impl<'a> QtText<'a> {
 
     /// The pair from two characters after its first `:`, or from its second
     /// character when there is none, as Qt's `mid(index + 2)` reads with an
-    /// index of -1. At most `limit` bytes of the keyword and the chunk
-    /// together are read before decoding.
+    /// index of -1.
     pub(super) fn read(&self, what: &str, limit: usize) -> Result<String, KritaError> {
         let colon = self.pair().position(|&b| b == b':');
         let lead = || self.pair().skip(colon.map_or(1, |colon| colon + 2));
@@ -352,7 +351,6 @@ pub(super) mod tests {
         for png in [png(&[(b"tEXt", &text)]), png(&[(b"zTXt", &ztxt)])] {
             assert!(matches!(read(&png, "k"), Err(KritaError::TooLarge { .. })));
         }
-        // The keyword's tail after `k:` counts toward the limit too.
         let tail = [b"k:x".as_slice(), &[b'a'; 59], b"\0", &[b'b'; 4]].concat();
         let fits = [b"k:x".as_slice(), &[b'a'; 59], b"\0", &[b'b'; 3]].concat();
         let too_large = read(&png(&[(b"tEXt", &tail)]), "k");
