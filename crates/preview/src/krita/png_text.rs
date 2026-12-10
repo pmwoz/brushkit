@@ -65,7 +65,8 @@ pub(super) fn find<'a, const N: usize>(
 
 impl TextChunk<'_> {
     /// The chunk's text, at most `limit` bytes before decoding. `tEXt` and
-    /// `zTXt` are Latin-1 and `iTXt` is UTF-8, as Qt reads them.
+    /// `zTXt` are Latin-1 and `iTXt` is UTF-8 without a leading BOM, as Qt's
+    /// `QString::fromUtf8` reads them.
     pub(super) fn read(self, what: &str, limit: usize) -> Result<String, KritaError> {
         match self {
             TextChunk::Text(text) => {
@@ -96,8 +97,12 @@ impl TextChunk<'_> {
                     [1, 0] => inflate(text, what, limit)?,
                     _ => return Err(malformed(format!("{what}: unknown iTXt compression"))),
                 };
-                Ok(String::from_utf8(text)
-                    .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()))
+                let mut text = String::from_utf8(text)
+                    .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
+                if text.starts_with('\u{feff}') {
+                    text.remove(0);
+                }
+                Ok(text)
             }
         }
     }
