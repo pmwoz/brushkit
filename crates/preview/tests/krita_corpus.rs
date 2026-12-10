@@ -474,7 +474,7 @@ fn loose_krita_files_preview_as_one_entry() {
             ("gih", "drawn", 31),
             ("kpp", "drawn", 69),
             ("kpp", "missing", 67),
-            ("kpp", "no tip shape", 7),
+            ("kpp", "no tip shape", 8),
             ("kpp", "svg", 1),
             ("myb", "no tip shape", 7),
         ])
