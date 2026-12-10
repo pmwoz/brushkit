@@ -9,19 +9,32 @@ const SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
 
 /// One `tEXt`, `zTXt` or `iTXt` chunk, the bytes after its keyword.
 #[derive(Clone, Copy)]
-pub(super) enum TextChunk<'a> {
+enum TextChunk<'a> {
     Text(&'a [u8]),
     Compressed(&'a [u8]),
     International(&'a [u8]),
 }
 
-/// For each of `keys`, the last text chunk with that keyword before the first
-/// `IDAT`. Qt has read only those when asked for a text before it decodes the
-/// image, and keeps the last value of a repeated key.
+/// One pair of Qt's description, as `qt_getImageTextFromDescription` reads
+/// it: `line`, then ": " and the text of `chunk` when the pair holds it. Its
+/// key ends at the first `:`, or is the whole pair when there is none, and its
+/// text starts two characters after that `:`.
+#[derive(Clone, Copy)]
+pub(super) struct QtText<'a> {
+    line: &'a [u8],
+    chunk: Option<TextChunk<'a>>,
+}
+
+/// For each of `keys`, its text as Qt's `QImageReader::text` returns it
+/// before it decodes the image. Qt has read only the text chunks before the
+/// first `IDAT` then. Its `QPngHandler` joins them into one description of
+/// `keyword: text` pairs, the text simplified, with a blank line between
+/// pairs. `qt_getImageTextFromDescription` splits that on blank lines and
+/// keeps the last value of a repeated key.
 pub(super) fn find<'a, const N: usize>(
     png: &'a [u8],
     keys: [&str; N],
-) -> Result<[Option<TextChunk<'a>>; N], KritaError> {
+) -> Result<[Option<QtText<'a>>; N], KritaError> {
     let mut rest = png
         .strip_prefix(SIGNATURE)
         .ok_or_else(|| malformed("not a PNG"))?;
@@ -54,20 +67,83 @@ pub(super) fn find<'a, const N: usize>(
         };
         // libpng drops a text chunk whose keyword has no terminator.
         if let Some((keyword, text)) = split_nul(data) {
-            if let Some(i) = keys.iter().position(|key| key.as_bytes() == keyword) {
-                found[i] = Some(chunk(text));
+            // A blank line inside a keyword splits it into several pairs.
+            // Only the last one ends in ": " and the text.
+            let mut keep = |text: QtText<'a>| {
+                let key = text.key();
+                if let Some(i) = keys.iter().position(|k| Some(k.as_bytes()) == key) {
+                    found[i] = Some(text);
+                }
+            };
+            let mut line = keyword;
+            while let Some(blank) = line.windows(2).position(|w| w == b"\n\n") {
+                keep(QtText {
+                    line: &line[..blank],
+                    chunk: None,
+                });
+                line = &line[blank + 2..];
             }
+            keep(QtText {
+                line,
+                chunk: Some(chunk(text)),
+            });
         }
         rest = &rest[end..];
     }
     Ok(found)
 }
 
+impl<'a> QtText<'a> {
+    fn pair(&self) -> impl Iterator<Item = &'a u8> {
+        let join: &'static [u8] = if self.chunk.is_some() { b": " } else { b"" };
+        self.line.iter().chain(join)
+    }
+
+    /// The pair's key, `None` for a pair with a space before its first `:`
+    /// or with a `:` and no space, which Qt keeps as `Description`.
+    fn key(&self) -> Option<&'a [u8]> {
+        let colon = self.pair().position(|&b| b == b':');
+        let space = self.pair().position(|&b| b == b' ');
+        match colon {
+            Some(colon) if space.is_none_or(|space| space < colon) => None,
+            _ => Some(&self.line[..colon.unwrap_or(self.line.len())]),
+        }
+    }
+
+    /// The text, with at most `limit` bytes of the chunk before decoding.
+    pub(super) fn read(&self, what: &str, limit: usize) -> Result<String, KritaError> {
+        let colon = self.pair().position(|&b| b == b':');
+        let mut text: String = self
+            .pair()
+            .skip(colon.map_or(1, |colon| colon + 2))
+            .map(|&b| char::from(b))
+            .collect();
+        if let Some(chunk) = self.chunk {
+            text.push_str(&simplified(&chunk.read(what, limit)?));
+        }
+        Ok(simplified(&text))
+    }
+}
+
+/// `text` as Qt's `QString::simplified` returns it: no whitespace at either
+/// end and each run inside as one space. Qt's whitespace is `QChar::isSpace`,
+/// the same set as `char::is_whitespace`.
+fn simplified(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for word in text.split_whitespace() {
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(word);
+    }
+    out
+}
+
 impl TextChunk<'_> {
     /// The chunk's text, at most `limit` bytes before decoding. `tEXt` and
     /// `zTXt` are Latin-1 and `iTXt` is UTF-8 without a leading BOM, as Qt's
     /// `QString::fromUtf8` reads them.
-    pub(super) fn read(self, what: &str, limit: usize) -> Result<String, KritaError> {
+    fn read(self, what: &str, limit: usize) -> Result<String, KritaError> {
         match self {
             TextChunk::Text(text) => {
                 if text.len() > limit {
