@@ -11,8 +11,9 @@ use crate::bitmap::{
 };
 use crate::procreate::{MAX_ENTRY_BYTES, MAX_PNG_DIMENSION};
 use crate::{
-    check_max_cell, tip_preview, Budget, GrayscaleBitmap, PreviewEntry, PreviewError,
-    PreviewOptions, PreviewSet, SourceDimensions, Take, TipPreview, UnavailableReason,
+    available_or_no_ink, check_max_cell, tip_preview, Budget, GrayscaleBitmap, PreviewEntry,
+    PreviewError, PreviewOptions, PreviewSet, SourceDimensions, Take, TipPreview,
+    UnavailableReason,
 };
 use std::borrow::Cow;
 
@@ -50,7 +51,7 @@ impl Shape<'_> {
             Shape::Auto { generator, angle } => {
                 let tip = AutoTip::new(&generator, angle);
                 match tip.draw(max_cell) {
-                    Some(bitmap) => TipPreview::Available(bitmap),
+                    Some(bitmap) => available_or_no_ink(bitmap),
                     None => {
                         let (width, height) = tip.size();
                         TipPreview::Unavailable(UnavailableReason::TooLarge { width, height })

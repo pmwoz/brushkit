@@ -1,6 +1,5 @@
 use brushkit_preview::{PreviewError, PreviewOptions, PreviewSet, TipPreview};
 
-/// Panics if an available tip has no pixels, a side over `max_cell`, or not one byte per pixel.
 pub fn assert_tip_shapes(result: Result<PreviewSet, PreviewError>, opts: PreviewOptions) {
     let Ok(set) = result else { return };
     for entry in &set.entries {
@@ -21,6 +20,10 @@ pub fn assert_tip_shapes(result: Result<PreviewSet, PreviewError>, opts: Preview
             tip.data.len(),
             width as usize * height as usize,
             "entry {index} {name:?}: {width}x{height} tip is not one byte per pixel"
+        );
+        assert!(
+            tip.data.iter().any(|&coverage| coverage != 0),
+            "entry {index} {name:?}: {width}x{height} tip has no ink"
         );
     }
 }
