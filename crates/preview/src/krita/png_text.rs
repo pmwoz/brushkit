@@ -17,9 +17,7 @@ pub(super) enum TextChunk<'a> {
 
 /// For each of `keys`, the last text chunk with that keyword before the first
 /// `IDAT`. Qt has read only those when asked for a text before it decodes the
-/// image, and keeps the last value of a repeated key. The walk stops at the first
-/// `IDAT`, at `IEND` or at the end of the bytes, and only the chunks found are
-/// decoded later, so a file of many large chunks costs one pass.
+/// image, and keeps the last value of a repeated key.
 pub(super) fn find<'a, const N: usize>(
     png: &'a [u8],
     keys: [&str; N],
