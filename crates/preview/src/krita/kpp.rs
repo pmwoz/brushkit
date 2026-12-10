@@ -950,6 +950,38 @@ pub(super) mod tests {
         }
     }
 
+    /// Krita asks `QImageReader::text` before it decodes the image, so Qt has
+    /// read only the text chunks before the first `IDAT`.
+    #[test]
+    fn only_texts_before_the_image_data_are_read() {
+        let text = |key: &str, value: &str| [key.as_bytes(), b"\0", value.as_bytes()].concat();
+        let preset = |name: &str| {
+            text(
+                "preset",
+                &format!(r#"<Preset name="{name}" paintopid="paintbrush"/>"#),
+            )
+        };
+        let version = text("version", "5.0");
+        let read = |chunks: &[(&[u8; 4], &[u8])]| {
+            let ihdr: (&[u8; 4], &[u8]) = (b"IHDR", &[0, 0, 0, 1, 0, 0, 0, 1, 8, 0, 0, 0, 0]);
+            parse_kpp(&png(&[&[ihdr], chunks].concat()))
+        };
+        let (first, trailing, after) = (preset("First"), preset("Trailing"), preset("After"));
+        let both = read(&[
+            (b"tEXt", &version),
+            (b"tEXt", &first),
+            (b"IDAT", b"pixels"),
+            (b"tEXt", &trailing),
+        ]);
+        assert_eq!(both.unwrap().name, "First");
+        for only_after in [
+            read(&[(b"tEXt", &version), (b"IDAT", b"pixels"), (b"tEXt", &after)]),
+            read(&[(b"tEXt", &first), (b"IDAT", b"pixels"), (b"tEXt", &version)]),
+        ] {
+            assert!(matches!(only_after, Err(KritaError::Malformed(_))));
+        }
+    }
+
     #[test]
     fn rejects_bad_presets() {
         let preset = |xml: &str| parse_kpp(&kpp("5.0", xml));
