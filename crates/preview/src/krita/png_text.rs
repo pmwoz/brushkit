@@ -109,19 +109,29 @@ impl<'a> QtText<'a> {
 
     /// The pair from two characters after its first `:`, or from its second
     /// character when there is none, as Qt's `mid(index + 2)` reads with an
-    /// index of -1. At most `limit` bytes of the chunk are read before
-    /// decoding.
+    /// index of -1. At most `limit` bytes of the keyword and the chunk
+    /// together are read before decoding.
     pub(super) fn read(&self, what: &str, limit: usize) -> Result<String, KritaError> {
         let colon = self.pair().position(|&b| b == b':');
-        let mut text: String = self
-            .pair()
-            .skip(colon.map_or(1, |colon| colon + 2))
-            .map(|&b| char::from(b))
-            .collect();
-        if let Some(chunk) = self.chunk {
-            text.push_str(&simplified(&chunk.read(what, limit)?));
+        let lead = || self.pair().skip(colon.map_or(1, |colon| colon + 2));
+        let lead_len = lead().count();
+        if lead_len > limit {
+            return Err(too_large(what, lead_len, limit));
         }
-        Ok(simplified(&text))
+        let lead: String = lead().map(|&b| char::from(b)).collect();
+        let Some(chunk) = self.chunk else {
+            return Ok(simplified(&lead));
+        };
+        let text = match chunk.read(what, limit - lead_len) {
+            Err(KritaError::TooLarge { size, .. }) => {
+                return Err(too_large(what, size + lead_len as u64, limit))
+            }
+            text => simplified(&text?),
+        };
+        if lead.is_empty() {
+            return Ok(text);
+        }
+        Ok(simplified(&(lead + &text)))
     }
 }
 
@@ -281,7 +291,7 @@ pub(super) mod tests {
     #[test]
     fn keys_and_values_are_the_ones_qimagereader_text_derives() {
         // The expected texts are what Qt 5.15.7's QImageReader::text returned
-        // for the same chunks.
+        // for the same keywords.
         type Texts<'a> = &'a [(&'a [u8], &'a [u8])];
         let cases: [(Texts, Option<&str>); 16] = [
             (&[(b"preset:", b"P")], Some("P")),
@@ -342,6 +352,18 @@ pub(super) mod tests {
         for png in [png(&[(b"tEXt", &text)]), png(&[(b"zTXt", &ztxt)])] {
             assert!(matches!(read(&png, "k"), Err(KritaError::TooLarge { .. })));
         }
+        // The keyword's tail after `k:` counts toward the limit too.
+        let tail = [b"k:x".as_slice(), &[b'a'; 59], b"\0", &[b'b'; 4]].concat();
+        let fits = [b"k:x".as_slice(), &[b'a'; 59], b"\0", &[b'b'; 3]].concat();
+        let too_large = read(&png(&[(b"tEXt", &tail)]), "k");
+        assert!(matches!(
+            too_large,
+            Err(KritaError::TooLarge { size: 65, .. })
+        ));
+        assert_eq!(
+            read(&png(&[(b"tEXt", &fits)]), "k").unwrap().unwrap().len(),
+            64
+        );
     }
 
     #[test]
