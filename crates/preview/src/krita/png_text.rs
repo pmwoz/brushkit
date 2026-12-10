@@ -16,9 +16,7 @@ enum TextChunk<'a> {
 }
 
 /// One pair of Qt's description, as `qt_getImageTextFromDescription` reads
-/// it: `line`, then ": " and the text of `chunk` when the pair holds it. Its
-/// key ends at the first `:`, or is the whole pair when there is none, and its
-/// text starts two characters after that `:`.
+/// it: `line`, then ": " and the text of `chunk` when the pair holds it.
 #[derive(Clone, Copy)]
 pub(super) struct QtText<'a> {
     line: &'a [u8],
@@ -67,8 +65,6 @@ pub(super) fn find<'a, const N: usize>(
         };
         // libpng drops a text chunk whose keyword has no terminator.
         if let Some((keyword, text)) = split_nul(data) {
-            // A blank line inside a keyword splits it into several pairs.
-            // Only the last one ends in ": " and the text.
             let mut keep = |text: QtText<'a>| {
                 let key = text.key();
                 if let Some(i) = keys.iter().position(|k| Some(k.as_bytes()) == key) {
@@ -99,8 +95,9 @@ impl<'a> QtText<'a> {
         self.line.iter().chain(join)
     }
 
-    /// The pair's key, `None` for a pair with a space before its first `:`
-    /// or with a `:` and no space, which Qt keeps as `Description`.
+    /// The pair up to its first `:`, or the whole pair when there is none.
+    /// `None` for a pair with a space before its first `:` or with a `:` and
+    /// no space, which Qt keeps as `Description`.
     fn key(&self) -> Option<&'a [u8]> {
         let colon = self.pair().position(|&b| b == b':');
         let space = self.pair().position(|&b| b == b' ');
@@ -110,7 +107,10 @@ impl<'a> QtText<'a> {
         }
     }
 
-    /// The text, with at most `limit` bytes of the chunk before decoding.
+    /// The pair from two characters after its first `:`, or from its second
+    /// character when there is none, as Qt's `mid(index + 2)` reads with an
+    /// index of -1. At most `limit` bytes of the chunk are read before
+    /// decoding.
     pub(super) fn read(&self, what: &str, limit: usize) -> Result<String, KritaError> {
         let colon = self.pair().position(|&b| b == b':');
         let mut text: String = self
@@ -280,8 +280,8 @@ pub(super) mod tests {
 
     #[test]
     fn keys_and_values_are_the_ones_qimagereader_text_derives() {
-        // Each row: the tEXt chunks as (keyword, text), and the "preset" text
-        // Qt 5.15.7's QImageReader::text returned for the same keywords.
+        // The expected texts are what Qt 5.15.7's QImageReader::text returned
+        // for the same chunks.
         type Texts<'a> = &'a [(&'a [u8], &'a [u8])];
         let cases: [(Texts, Option<&str>); 16] = [
             (&[(b"preset:", b"P")], Some("P")),
