@@ -171,7 +171,7 @@ impl Parts {
 }
 
 fn read(bytes: &[u8]) -> Result<Parts, KritaError> {
-    let [version, preset] = png_text::find(bytes, ["version", "preset"])?;
+    let [version, preset] = png_text::find(bytes, ["version", "preset"], MAX_PRESET_XML_BYTES)?;
     let version = version
         .ok_or_else(|| malformed(".kpp has no version text"))?
         .read(".kpp version", 16)?;
