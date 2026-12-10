@@ -123,6 +123,12 @@ impl Resource {
 /// decoded, so a preset with a broken thumbnail reads. A `brush_definition`
 /// that does not read leaves [`KppPreset::brush`] `None`, because Krita loads
 /// the preset whatever that param holds.
+///
+/// The preset and version texts read simplified, as Krita reads them through
+/// Qt's `QImageReader::text`: each run of whitespace is one space, before
+/// the XML parses. So a param, the name and the brush definition hold no tab
+/// or run of whitespace, except one written as a character reference such as
+/// `&#9;`.
 pub fn parse_kpp(bytes: &[u8]) -> Result<KppPreset, KritaError> {
     if bytes.len() > MAX_PRESET_FILE_BYTES {
         return Err(too_large(".kpp file", bytes.len(), MAX_PRESET_FILE_BYTES));
@@ -164,17 +170,21 @@ impl Parts {
 
 fn read(bytes: &[u8]) -> Result<Parts, KritaError> {
     let [version, preset] = png_text::find(bytes, ["version", "preset"])?;
-    let version = version
-        .ok_or_else(|| malformed(".kpp has no version text"))?
-        .read(".kpp version", 16)?;
+    let version = simplified(
+        &version
+            .ok_or_else(|| malformed(".kpp has no version text"))?
+            .read(".kpp version", 16)?,
+    );
     let version = match version.as_str() {
         "2.2" => KppVersion::V2_2,
         "5.0" => KppVersion::V5_0,
         _ => return Err(KritaError::Unsupported(format!(".kpp version {version:?}"))),
     };
-    let preset = preset
-        .ok_or_else(|| malformed(".kpp has no preset text"))?
-        .read(".kpp preset text", MAX_PRESET_XML_BYTES)?;
+    let preset = simplified(
+        &preset
+            .ok_or_else(|| malformed(".kpp has no preset text"))?
+            .read(".kpp preset text", MAX_PRESET_XML_BYTES)?,
+    );
     // Krita's own repair for presets saved with a CDATA section nested in a
     // curve.
     let preset = if preset.contains("<curve><![CDATA[") || preset.contains("]]></curve>") {
@@ -187,6 +197,21 @@ fn read(bytes: &[u8]) -> Result<Parts, KritaError> {
         Cow::Borrowed(preset.as_str())
     };
     parse_preset(&preset, version)
+}
+
+/// `text` as Qt's `QString::simplified` returns it, which
+/// `QImageReader::text` applies to a PNG text: no whitespace at either end and
+/// each run inside as one space. Qt's whitespace is `QChar::isSpace`, the same
+/// set as `char::is_whitespace`.
+fn simplified(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for word in text.split_whitespace() {
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(word);
+    }
+    out
 }
 
 const WHAT: &str = "preset XML";
@@ -557,12 +582,13 @@ pub(super) mod tests {
     }
 
     /// A `.kpp`'s `zTXt` text is Latin-1, so each character past ASCII is
-    /// written as a character reference.
+    /// written as a character reference. So is whitespace, which the preset
+    /// text read would simplify.
     fn brush_of(values: &[&str]) -> Result<Option<BrushDefinition>, KritaError> {
         let escape = |c: char| match c {
             '&' => "&amp;".to_string(),
             '<' => "&lt;".to_string(),
-            c if c.is_ascii() => c.to_string(),
+            c if c.is_ascii() && !c.is_ascii_whitespace() => c.to_string(),
             c => format!("&#x{:x};", u32::from(c)),
         };
         let params: String = values
