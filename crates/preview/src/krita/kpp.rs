@@ -935,7 +935,8 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn an_itxt_text_drops_a_leading_bom_as_qstring_from_utf8_does() {
+    fn an_itxt_text_drops_one_leading_bom_as_qstring_from_utf8_does() {
+        const PRESET: &str = "\u{feff}<Preset name=\"Bom\" paintopid=\"p\"/>";
         let itxt = |key: &str, text: &str, compressed: bool| {
             let mut chunk = [key.as_bytes(), b"\0", &[u8::from(compressed), 0, 0, 0]].concat();
             match compressed {
@@ -944,28 +945,26 @@ pub(super) mod tests {
             }
             chunk
         };
-        let read = |version: &str| {
+        let read = |version: &str, preset: &str| {
             parse_kpp(&png(&[
                 (b"IHDR", &[0, 0, 0, 1, 0, 0, 0, 1, 8, 0, 0, 0, 0]),
                 (b"iTXt", &itxt("version", version, false)),
-                (
-                    b"iTXt",
-                    &itxt(
-                        "preset",
-                        "\u{feff}<Preset name=\"Bom\" paintopid=\"p\"/>",
-                        true,
-                    ),
-                ),
+                (b"iTXt", &itxt("preset", preset, true)),
             ]))
         };
-        let preset = read("\u{feff} 5.0 ").unwrap();
+        let preset = read("\u{feff} 5.0 ", PRESET).unwrap();
         assert_eq!(
             (preset.version, preset.name.as_str()),
             (KppVersion::V5_0, "Bom")
         );
         assert!(matches!(
-            read(" \u{feff}5.0"),
+            read(" \u{feff}5.0", PRESET),
             Err(KritaError::Unsupported(_))
+        ));
+        // `QDomDocument::setContent` fails on the BOM the decode leaves.
+        assert!(matches!(
+            read("5.0", &format!("\u{feff}{PRESET}")),
+            Err(KritaError::Malformed(_))
         ));
     }
 
