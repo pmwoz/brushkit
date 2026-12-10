@@ -208,8 +208,12 @@ enum Open {
 /// Reads `<Preset>`: its attributes, its `<param>` children and, at version
 /// `5.0`, the `<resource>` children of its first `<resources>`. Other
 /// elements are skipped. The root's name is not checked, as Krita does not
-/// check it.
+/// check it. A leading BOM fails, as it fails `QDomDocument::setContent`,
+/// where quick-xml would skip it.
 fn parse_preset(xml: &str, version: KppVersion) -> Result<Parts, KritaError> {
+    if xml.starts_with('\u{feff}') {
+        return Err(malformed("preset XML starts with a BOM"));
+    }
     let mut reader = Reader::from_str(xml);
     let mut depth = 0usize;
     let mut root = None;
