@@ -971,6 +971,58 @@ pub(super) mod tests {
         ));
     }
 
+    /// Qt 5.15.7's `QDomDocument::setContent` fails each text of the first
+    /// list and reads the others, once `QImageReader::text` returns them.
+    #[test]
+    fn content_before_the_root_fails_as_qdom_fails_it() {
+        const PRESET: &str = r#"<Preset name="P" paintopid="paintbrush"/>"#;
+        let read = |prolog: &str| {
+            let text = format!("{prolog}{PRESET}");
+            let chunk = [b"preset\0\x01\0\0\0".as_slice(), &zlib(text.as_bytes())].concat();
+            parse_kpp(&png(&[
+                (b"IHDR", &[0, 0, 0, 1, 0, 0, 0, 1, 8, 0, 0, 0, 0]),
+                (b"tEXt", b"version\x005.0"),
+                (b"iTXt", &chunk),
+            ]))
+        };
+        for prolog in [
+            "x ",
+            ": ",
+            "<?xml version=\"1.0\"?>\u{feff}",
+            "\u{feff}\u{200b}",
+            "\u{200b}",
+            "<!-- c -->x",
+            "&#120;",
+            "&#32;",
+            "&amp;",
+            "<![CDATA[x]]>",
+            "<![CDATA[]]>",
+            "<?xml version=\"1.0\"?><?xml version=\"1.0\"?>",
+            "<?xml?>",
+            "<!--c--><?xml version=\"1.0\"?>",
+            "<!-- a--b -->",
+        ] {
+            assert!(
+                matches!(read(prolog), Err(KritaError::Malformed(_))),
+                "{prolog:?}"
+            );
+        }
+        for prolog in [
+            " ",
+            "<?xml version=\"1.0\"?> ",
+            "<?xml version=\"1.0\"?>\u{a0}",
+            "<!-- c -->",
+            "<?pi x?>",
+            "<!DOCTYPE Preset>",
+            r#"<!DOCTYPE Preset [<!ENTITY e ">">]>"#,
+            "<!DOCTYPE Preset [<!-- a > b -->]>",
+            "<!DOCTYPE Preset [<?pi a > b?>]>",
+            r#"<!DOCTYPE Preset SYSTEM "a>b">"#,
+        ] {
+            assert_eq!(read(prolog).unwrap().name, "P", "{prolog:?}");
+        }
+    }
+
     #[test]
     fn only_texts_before_the_image_data_are_read() {
         let text = |key: &str, value: &str| [key.as_bytes(), b"\0", value.as_bytes()].concat();
