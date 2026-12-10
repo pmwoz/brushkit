@@ -5,7 +5,9 @@ use super::{malformed, too_large, KritaError};
 use flate2::bufread::ZlibDecoder;
 use flate2::Crc;
 use std::borrow::Cow;
+use std::char::REPLACEMENT_CHARACTER;
 use std::io::Read;
+use std::iter::repeat_n;
 
 const SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
 
@@ -208,7 +210,8 @@ impl<'a> TextChunk<'a> {
 
     /// The chunk's text, at most `limit` bytes before decoding. `tEXt` and
     /// `zTXt` are Latin-1 and `iTXt` is UTF-8 without a leading BOM, as Qt's
-    /// `QString::fromUtf8` reads them.
+    /// `QString::fromUtf8` reads them: each byte where UTF-8 decoding fails
+    /// becomes U+FFFD.
     fn read(self, what: &str, limit: usize) -> Result<String, KritaError> {
         let bytes = match self
             .payload()
@@ -225,8 +228,14 @@ impl<'a> TextChunk<'a> {
         let TextChunk::International(_) = self else {
             return Ok(latin1(&bytes));
         };
-        let mut text = String::from_utf8(bytes.into_owned())
-            .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
+        let mut text = String::from_utf8(bytes.into_owned()).unwrap_or_else(|e| {
+            let mut text = String::with_capacity(e.as_bytes().len());
+            for chunk in e.as_bytes().utf8_chunks() {
+                text.push_str(chunk.valid());
+                text.extend(repeat_n(REPLACEMENT_CHARACTER, chunk.invalid().len()));
+            }
+            text
+        });
         if text.starts_with('\u{feff}') {
             text.remove(0);
         }
@@ -351,6 +360,21 @@ pub(super) mod tests {
         let png = png(&[(b"iTXt", &itxt), (b"tEXt", b"t\0\xef\xbb\xbfx")]);
         assert_eq!(read(&png, "i").unwrap().unwrap(), "\u{feff}x");
         assert_eq!(read(&png, "t").unwrap().unwrap(), "\u{ef}\u{bb}\u{bf}x");
+    }
+
+    #[test]
+    fn an_itxt_text_replaces_each_byte_that_fails_to_decode() {
+        // Qt 5.15.7's QImageReader::text returned the expected text for both
+        // chunks.
+        let text = b"\xf0\x9f\x98|\xe2\x82|\x80|\xe2\x82";
+        let compressed = [b"z\0\x01\0\0\0".as_slice(), &zlib(text)].concat();
+        let png = png(&[
+            (b"iTXt", &[b"p\0\0\0\0\0".as_slice(), text].concat()),
+            (b"iTXt", &compressed),
+        ]);
+        let expected = "\u{fffd}\u{fffd}\u{fffd}|\u{fffd}\u{fffd}|\u{fffd}|\u{fffd}\u{fffd}";
+        assert_eq!(read(&png, "p").unwrap().unwrap(), expected);
+        assert_eq!(read(&png, "z").unwrap().unwrap(), expected);
     }
 
     #[test]
