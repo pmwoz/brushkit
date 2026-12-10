@@ -203,6 +203,53 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn keys_and_values_are_the_ones_qimagereader_text_derives() {
+        // Each row: the tEXt chunks as (keyword, text), and the "preset" text
+        // Qt 5.15.7's QImageReader::text returned for the same keywords.
+        type Texts<'a> = &'a [(&'a [u8], &'a [u8])];
+        let cases: [(Texts, Option<&str>); 16] = [
+            (&[(b"preset:", b"P")], Some("P")),
+            (&[(b"preset:x", b"P")], Some(": P")),
+            (&[(b"preset:\xe9", b"P")], Some(": P")),
+            (&[(b"preset:a b", b"P")], Some("b: P")),
+            (&[(b"preset:", b"  \n<P\n\n a>\t ")], Some("<P a>")),
+            (&[(b"pre set", b"S")], None),
+            (&[(b"preset", b"E"), (b"pre set", b"S")], Some("E")),
+            (&[(b"preset", b"E"), (b"preset ", b"S")], Some("E")),
+            (&[(b"preset", b"E"), (b"preset:", b"L")], Some("L")),
+            (&[(b"preset", b"E"), (b":preset", b"L")], Some("E")),
+            (&[(b"x\n\npreset", b"P")], Some("P")),
+            (&[(b"\n\npreset", b"P")], Some("P")),
+            (&[(b"preset", b"E"), (b"preset\n\nx", b"v")], Some("reset")),
+            (&[(b"preset", b"E"), (b"preset\n\n\n", b"v")], Some("reset")),
+            (
+                &[(b"preset", b"E"), (b"preset: Piece\n\nx", b"v")],
+                Some("Piece"),
+            ),
+            (&[(b"preset", b"E"), (b"preset:y\n\nx", b"v")], Some("E")),
+        ];
+        for (texts, expected) in cases {
+            let chunks: Vec<Vec<u8>> = texts
+                .iter()
+                .map(|(k, t)| [k, &b"\0"[..], t].concat())
+                .collect();
+            let chunks: Vec<_> = chunks.iter().map(|c| (b"tEXt", c.as_slice())).collect();
+            let png = png(&chunks);
+            assert_eq!(
+                read(&png, "preset").unwrap().as_deref(),
+                expected,
+                "{:?}",
+                texts
+                    .iter()
+                    .map(|(keyword, _)| latin1(keyword))
+                    .collect::<Vec<_>>()
+            );
+        }
+        let png = png(&[(b"tEXt", b"version:x\x005.0")]);
+        assert_eq!(read(&png, "version").unwrap().unwrap(), ": 5.0");
+    }
+
+    #[test]
     fn chunks_after_iend_are_not_read() {
         let mut bytes = png(&[]);
         bytes.extend_from_slice(&png(&[(b"tEXt", b"k\0v")])[8..]);

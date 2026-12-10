@@ -1018,6 +1018,36 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn version_and_preset_are_found_by_the_keys_qt_derives_from_keywords() {
+        let text = |key: &str, value: &str| [key.as_bytes(), b"\0", value.as_bytes()].concat();
+        let preset = |key: &str, name: &str| {
+            text(
+                key,
+                &format!(r#"<Preset name="{name}" paintopid="paintbrush"/>"#),
+            )
+        };
+        let read = |texts: &[Vec<u8>]| {
+            let mut chunks: Vec<(&[u8; 4], &[u8])> =
+                vec![(b"IHDR", &[0, 0, 0, 1, 0, 0, 0, 1, 8, 0, 0, 0, 0])];
+            chunks.extend(texts.iter().map(|t| (b"tEXt", t.as_slice())));
+            parse_kpp(&png(&chunks))
+        };
+        let colon = read(&[text("version:", "5.0"), preset("preset:", "Colon")]).unwrap();
+        assert_eq!(
+            (colon.version, colon.name.as_str()),
+            (KppVersion::V5_0, "Colon")
+        );
+        let space = read(&[
+            text("version", "5.0"),
+            preset("preset", "Exact"),
+            preset("pre set", "Space"),
+        ]);
+        assert_eq!(space.unwrap().name, "Exact");
+        let version_x = read(&[text("version:x", "5.0"), preset("preset", "VersionX")]);
+        assert!(matches!(version_x, Err(KritaError::Unsupported(_))));
+    }
+
+    #[test]
     fn rejects_bad_presets() {
         let preset = |xml: &str| parse_kpp(&kpp("5.0", xml));
         assert!(matches!(
