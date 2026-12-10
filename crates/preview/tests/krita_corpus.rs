@@ -1,6 +1,9 @@
 //! Krita files of the corpus in `BRUSHKIT_CORPUS_DIR`, skipped when it is
 //! unset. The Krita 5.3.1 bundles are found under `krita/`.
 
+#[path = "../../../fuzz/fuzz_targets/tip_shapes.rs"]
+mod tip_shapes;
+
 use brushkit_preview::krita::{
     draw_tip, parse_brush_definition, parse_gbr, parse_gih, parse_kpp, parse_myb, Bundle,
     FileFormat, KppPreset, ParamValue, Preset, Tip, TipSource,
@@ -11,6 +14,7 @@ use brushkit_preview::{
 };
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use tip_shapes::assert_tip_shapes;
 
 fn corpus() -> Option<PathBuf> {
     let root = PathBuf::from(std::env::var_os("BRUSHKIT_CORPUS_DIR")?);
@@ -362,6 +366,7 @@ fn krita_5_3_1_bundles_preview_every_listed_preset() {
             *by_paintop.entry((paintop, outcome)).or_default() += 1;
             *by_tip.entry((tip, outcome)).or_default() += 1;
         }
+        assert_tip_shapes(Ok(set), OPTS);
     }
     let by_paintop: BTreeMap<(&str, &str), usize> = by_paintop
         .iter()
@@ -460,6 +465,7 @@ fn loose_krita_files_preview_as_one_entry() {
             path.display()
         );
         *counts.entry((kind, outcome(entry))).or_default() += 1;
+        assert_tip_shapes(Ok(set), OPTS);
     }
     assert_eq!(
         counts,

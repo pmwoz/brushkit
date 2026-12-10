@@ -176,6 +176,7 @@ fn a_round_marker_diameter_reads_as_krita_reads_it() {
     let base64 = |bytes: &[u8]| base64::engine::general_purpose::STANDARD.encode(bytes);
     for (kind, value, diameter) in [
         ("string", " 12 ".to_string(), 12),
+        ("string", "0".into(), 0),
         ("string", "abc".into(), 0),
         ("string", "".into(), 0),
         ("string", "inf".into(), 0),
@@ -194,12 +195,21 @@ fn a_round_marker_diameter_reads_as_krita_reads_it() {
             SourceDimensions::new(side, side),
             "{kind} {value:?}"
         );
-        let center = pixels(&entry)[(side * (side / 2) + side / 2) as usize];
         assert_eq!(
-            center,
-            if diameter > 0 { 255 } else { 0 },
+            entry.thumbnail.as_deref(),
+            Some(&bytes[..]),
             "{kind} {value:?}"
         );
+        if diameter == 0 {
+            assert_eq!(
+                reason(&entry),
+                &UnavailableReason::NoInk,
+                "{kind} {value:?}"
+            );
+        } else {
+            let center = pixels(&entry)[(side * (side / 2) + side / 2) as usize];
+            assert_eq!(center, 255, "{kind} {value:?}");
+        }
     }
 }
 
@@ -237,6 +247,30 @@ fn gimp_tips_draw_gray_as_coverage_and_colour_as_krita_paints_it() {
     let entry = only(&hose, Format::Gih);
     assert_eq!(entry.name, "Hose");
     assert_eq!(pixels(&entry), [0, 64, 128, 255]);
+}
+
+#[test]
+fn a_gimp_tip_of_zero_coverage_has_no_ink() {
+    let entry = only(&gbr_file("Blank", 2, 2, 1, &[0; 4]), Format::Gbr);
+    assert_eq!(reason(&entry), &UnavailableReason::NoInk);
+    assert_eq!(entry.source_dimensions, SourceDimensions::new(2, 2));
+}
+
+#[test]
+fn a_tip_whose_ink_averages_to_0_when_downsampled_has_no_ink() {
+    let mut faint = [0; 16];
+    faint[0] = 1;
+    let bytes = gbr_file("Faint", 4, 4, 1, &faint);
+    let tip = |max_cell| {
+        let opts = PreviewOptions { max_cell };
+        let set = preview(&bytes, Format::Gbr, opts, Take::All, &mut || true).unwrap();
+        set.entries[0].tip.clone()
+    };
+    assert!(matches!(tip(4), TipPreview::Available(_)));
+    assert!(matches!(
+        tip(2),
+        TipPreview::Unavailable(UnavailableReason::NoInk)
+    ));
 }
 
 #[test]
@@ -362,7 +396,13 @@ fn a_bundle_gives_one_entry_per_listed_preset_in_manifest_order() {
 
 #[test]
 fn first_available_stops_at_the_nth_drawn_tip_of_a_bundle() {
+    let no_ink = r#"<param name="diameter" type="string">0</param>"#;
     let listed = [
+        (
+            "paintoppresets",
+            "paintoppresets/Marker.kpp",
+            kpp_file("2.2", &preset("Marker", "roundmarker", "", no_ink)),
+        ),
         (
             "paintoppresets",
             "paintoppresets/Deform.kpp",
@@ -385,5 +425,5 @@ fn first_available_stops_at_the_nth_drawn_tip_of_a_bundle() {
         .iter()
         .map(|e| (e.index, e.name.as_str()))
         .collect();
-    assert_eq!(taken, [(1, "A")]);
+    assert_eq!(taken, [(2, "A")]);
 }

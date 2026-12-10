@@ -85,8 +85,8 @@ and run `cargo run -p brushkit --example readme`.
 brush, in file order. Every brush is in the list, including one whose tip
 cannot be drawn. That entry carries the reason instead of a bitmap, so a grid
 of thumbnails has no gaps. The reasons are `NoShapePng`, `UnsupportedTipKind`,
-`Corrupt`, `MissingTip`, `TooLarge`, `OverBudget` and, for Krita files,
-`NoTipShape`. `MissingTip { id }` names the link that is missing: the
+`Corrupt`, `MissingTip`, `TooLarge`, `OverBudget`, `NoInk` and, for Krita
+files, `NoTipShape`. `MissingTip { id }` names the link that is missing: the
 sampled-data uuid of an `.abr` brush, or the file name of a Krita tip.
 
 Krita files have no function of their own. Call `preview` with

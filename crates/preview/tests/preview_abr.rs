@@ -4,7 +4,7 @@ use brushkit_preview::{
 use std::path::Path;
 
 mod common;
-use common::{desc_abr, legacy_abr, DescPreset, SampTip, TIP_A, TIP_B, TIP_C};
+use common::{desc_abr, legacy_abr, samp_abr, DescPreset, SampTip, TIP_A, TIP_B, TIP_C};
 
 const SEEDS: [&str; 2] = ["wellformed_v6_min", "wellformed_v6_patt"];
 
@@ -118,6 +118,27 @@ fn a_pack_of_one_unreadable_samp_record_is_not_an_empty_success() {
     assert_eq!(set.entries.len(), 1);
     assert_eq!(set.entries[0].name, "brush_0");
     assert!(corrupt(&set.entries[0]), "{:?}", set.entries[0].tip);
+}
+
+#[test]
+fn a_sampled_tip_of_zero_coverage_has_no_ink() {
+    let blank = SampTip {
+        width: 4,
+        height: 4,
+        fill: 0,
+        corrupt: false,
+    };
+    let set = preview_abr(&samp_abr(&[blank]), PreviewOptions { max_cell: 16 }).unwrap();
+
+    assert_eq!(set.entries.len(), 1);
+    assert!(
+        matches!(
+            set.entries[0].tip,
+            TipPreview::Unavailable(UnavailableReason::NoInk)
+        ),
+        "{:?}",
+        set.entries[0].tip
+    );
 }
 
 #[test]

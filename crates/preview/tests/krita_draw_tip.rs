@@ -137,6 +137,24 @@ fn a_file_tip_is_found_embedded_or_in_the_bundle() {
 }
 
 #[test]
+fn a_round_marker_whose_diameter_reads_as_0_has_no_ink() {
+    for diameter in ["0", "abc"] {
+        let bytes = kpp_file(
+            "2.2",
+            &format!(
+                r#"<Preset name="M" paintopid="roundmarker"><param name="diameter" type="string">{diameter}</param></Preset>"#
+            ),
+        );
+        let (tip, source) = draw_tip(&parse_kpp(&bytes).unwrap(), None, 64);
+        assert!(
+            matches!(tip, TipPreview::Unavailable(UnavailableReason::NoInk)),
+            "{diameter}: {tip:?}"
+        );
+        assert_eq!(source, SourceDimensions::new(1, 1), "{diameter}");
+    }
+}
+
+#[test]
 fn a_masked_brush_tip_draws_from_its_param() {
     let masked = r#"<param name="MaskingBrush/Enabled" type="string">true</param><param name="MaskingBrush/Preset/brush_definition" type="string"><![CDATA[<Brush type="auto_brush"><MaskGenerator diameter="6" hfade="1" vfade="1"/></Brush>]]></param>"#;
     let bytes = kpp_file("2.2", &preset_xml(&auto(10, 1.0, 0.0), masked));

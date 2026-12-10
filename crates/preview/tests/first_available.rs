@@ -1,4 +1,6 @@
 mod common;
+#[path = "../../../fuzz/fuzz_targets/tip_shapes.rs"]
+mod tip_shapes;
 
 use brushkit_preview::{
     preview_abr, preview_abr_first_available, preview_brush, preview_brush_first_available,
@@ -9,6 +11,7 @@ use common::{
     brush_archive, brushset_plist, corpus_files, gray_png, legacy_abr, samp_abr, zip_with, SampTip,
 };
 use std::path::Path;
+use tip_shapes::assert_tip_shapes;
 
 type Preview = fn(&[u8], PreviewOptions) -> Result<PreviewSet, PreviewError>;
 type FirstAvailable = fn(&[u8], PreviewOptions, usize) -> Result<PreviewSet, PreviewError>;
@@ -213,6 +216,7 @@ fn real_files_return_the_first_available_tips_of_the_full_preview() {
                 continue;
             }
         };
+        assert_tip_shapes(Ok(full.clone()), OPTS);
         for n in [1, 4] {
             let first = first(&bytes, OPTS, n)
                 .unwrap_or_else(|error| panic!("{}: {error}", path.display()));

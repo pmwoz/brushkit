@@ -119,8 +119,10 @@ pub struct PreviewEntry {
 
 #[derive(Debug, Clone)]
 pub enum TipPreview {
-    /// A bitmap with a nonzero width and height. A tip that decodes to zero
-    /// area is `Unavailable` with [`UnavailableReason::Corrupt`].
+    /// A bitmap with a nonzero width and height and some ink: at least one
+    /// coverage byte is not 0. A tip that decodes to zero area is
+    /// `Unavailable` with [`UnavailableReason::Corrupt`], and a tip with no
+    /// ink is `Unavailable` with [`UnavailableReason::NoInk`].
     Available(GrayscaleBitmap),
     Unavailable(UnavailableReason),
 }
@@ -144,6 +146,7 @@ pub enum TipPreview {
 ///         UnavailableReason::TooLarge { .. } => "tip too large",
 ///         UnavailableReason::OverBudget => "not loaded",
 ///         UnavailableReason::NoTipShape { .. } => "no tip shape",
+///         UnavailableReason::NoInk => "no ink",
 ///     }
 /// }
 /// ```
@@ -176,6 +179,11 @@ pub enum UnavailableReason {
     NoTipShape {
         paintop: String,
     },
+    /// A tip that decodes or draws to a bitmap whose every coverage byte is
+    /// 0, after downsampling to `max_cell`, such as a Krita round marker whose
+    /// `diameter` reads as 0. Its thumbnail, if any, is in
+    /// [`PreviewEntry::thumbnail`].
+    NoInk,
 }
 
 #[derive(Debug)]
@@ -553,7 +561,14 @@ fn tip_preview(bitmap: &GrayscaleBitmap, max_cell: u32) -> TipPreview {
             "tip has zero area".to_string(),
         ));
     }
-    TipPreview::Available(downsample(bitmap, max_cell))
+    available_or_no_ink(downsample(bitmap, max_cell))
+}
+
+fn available_or_no_ink(bitmap: GrayscaleBitmap) -> TipPreview {
+    if bitmap.data.iter().all(|&coverage| coverage == 0) {
+        return TipPreview::Unavailable(UnavailableReason::NoInk);
+    }
+    TipPreview::Available(bitmap)
 }
 
 /// Tips for a Procreate `.brushset`.
