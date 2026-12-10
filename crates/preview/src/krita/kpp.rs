@@ -1,7 +1,7 @@
 //! Krita presets, `.kpp`: a PNG whose image is the thumbnail and whose text
 //! chunks carry the preset.
 
-use super::brush::{read_brush, BrushDefinition, Tip};
+use super::brush::{after_prolog, read_brush, BrushDefinition, Tip};
 use super::xml::{self, attributes, Text};
 use super::{malformed, png_text, too_large, KritaError};
 use base64::alphabet::STANDARD;
@@ -208,12 +208,10 @@ enum Open {
 /// Reads `<Preset>`: its attributes, its `<param>` children and, at version
 /// `5.0`, the `<resource>` children of its first `<resources>`. Other
 /// elements are skipped. The root's name is not checked, as Krita does not
-/// check it. A leading BOM fails, as it fails `QDomDocument::setContent`,
-/// where quick-xml would skip it.
+/// check it. The prolog is read as `QDomDocument::setContent` reads it, so
+/// a leading BOM or text before the root fails.
 fn parse_preset(xml: &str, version: KppVersion) -> Result<Parts, KritaError> {
-    if xml.starts_with('\u{feff}') {
-        return Err(malformed("preset XML starts with a BOM"));
-    }
+    let xml = after_prolog(xml).ok_or_else(|| malformed("preset XML fails before its root"))?;
     let mut reader = Reader::from_str(xml);
     let mut depth = 0usize;
     let mut root = None;

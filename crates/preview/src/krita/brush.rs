@@ -132,6 +132,13 @@ pub(super) fn read_brush(text: &str) -> Result<Option<BrushDefinition>, KritaErr
     s.brush()
 }
 
+/// `text` from the `<` of its root element on, or `None` when
+/// `QDomDocument::setContent` fails before the root.
+pub(super) fn after_prolog(text: &str) -> Option<&str> {
+    let mut s = Scan::new(text);
+    s.prolog().then_some(s.rest)
+}
+
 struct Scan<'a> {
     rest: &'a str,
     declared_entities: BTreeSet<&'a str>,
