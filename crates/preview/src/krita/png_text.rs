@@ -2,7 +2,7 @@
 //! image. A `.kpp` keeps its preset in them.
 
 use super::{malformed, too_large, KritaError};
-use flate2::read::ZlibDecoder;
+use flate2::bufread::ZlibDecoder;
 use flate2::Crc;
 use std::borrow::Cow;
 use std::io::Read;
@@ -45,6 +45,7 @@ pub(super) fn find<'a, const N: usize>(
         .strip_prefix(SIGNATURE)
         .ok_or_else(|| malformed("not a PNG"))?;
     let mut found = [None; N];
+    let mut decoder = ZlibDecoder::new(&[][..]);
     while !rest.is_empty() {
         let truncated = || {
             malformed(format!(
@@ -81,7 +82,8 @@ pub(super) fn find<'a, const N: usize>(
             let mut keep = |text: QtText<'a>| {
                 let key = text.key();
                 if let Some(i) = keys.iter().position(|k| Some(k.as_bytes()) == key) {
-                    if !*corrupt.get_or_insert_with(|| chunk.is_corrupt(&mut budget)) {
+                    if !*corrupt.get_or_insert_with(|| chunk.is_corrupt(&mut decoder, &mut budget))
+                    {
                         found[i] = Some(text);
                     }
                 }
@@ -189,12 +191,14 @@ impl<'a> TextChunk<'a> {
         }
     }
 
-    fn is_corrupt(self, budget: &mut usize) -> bool {
+    fn is_corrupt(self, decoder: &mut ZlibDecoder<&'a [u8]>, budget: &mut usize) -> bool {
         match self.payload() {
             Ok(Payload::Plain(_)) => false,
             Ok(Payload::Zlib(stream)) => {
                 let mut inflated = 0;
-                let result = inflate_with(stream, "", *budget, |bytes| inflated += bytes.len());
+                let result = inflate_with(decoder, stream, "", *budget, |bytes| {
+                    inflated += bytes.len()
+                });
                 *budget -= inflated;
                 matches!(result, Err(KritaError::Malformed(_)))
             }
@@ -244,18 +248,22 @@ fn latin1(bytes: &[u8]) -> String {
 /// capacity when `limit` is a power of two.
 fn inflate(stream: &[u8], what: &str, limit: usize) -> Result<Vec<u8>, KritaError> {
     let mut out = Vec::new();
-    inflate_with(stream, what, limit, |bytes| out.extend_from_slice(bytes))?;
+    let decoder = &mut ZlibDecoder::new(stream);
+    inflate_with(decoder, stream, what, limit, |bytes| {
+        out.extend_from_slice(bytes)
+    })?;
     Ok(out)
 }
 
-fn inflate_with(
-    stream: &[u8],
+fn inflate_with<'s>(
+    decoder: &mut ZlibDecoder<&'s [u8]>,
+    stream: &'s [u8],
     what: &str,
     limit: usize,
     mut take: impl FnMut(&[u8]),
 ) -> Result<(), KritaError> {
-    let mut decoder = ZlibDecoder::new(stream);
-    let mut chunk = [0; 32 * 1024];
+    decoder.reset(stream);
+    let mut chunk = [0; 4 * 1024];
     let mut len = 0;
     loop {
         let room = chunk.len().min((limit - len).saturating_add(1));
