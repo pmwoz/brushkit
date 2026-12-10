@@ -97,9 +97,8 @@ fn png_file(width: u32, height: u32, bit_depth: u8, color_type: u8, scanlines: &
     png
 }
 
-/// A Krita `.kpp`: a 1x1 gray PNG with `version` as a `tEXt` chunk and
-/// `preset` as a `tEXt` chunk, or as a `zTXt` chunk as Krita mostly writes
-/// it. The zlib stream is stored, so the bytes do not depend on a compressor.
+/// A Krita `.kpp`: a 1x1 gray PNG with `version` and `preset` as `tEXt`
+/// chunks.
 pub fn kpp_file(version: &str, preset: &str) -> Vec<u8> {
     kpp_png(version, b"tEXt", preset.as_bytes())
 }
