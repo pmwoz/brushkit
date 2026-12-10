@@ -235,17 +235,31 @@ pub(super) mod tests {
         encoder.finish().unwrap()
     }
 
-    /// A PNG signature, `chunks` as `(type, data)` and `IEND`. The CRCs are
-    /// zero: the reader does not check them.
     pub(in crate::krita) fn png(chunks: &[(&[u8; 4], &[u8])]) -> Vec<u8> {
         let mut out = SIGNATURE.to_vec();
         for (kind, data) in chunks.iter().copied().chain([(b"IEND", &[][..])]) {
             out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+            let mut crc = flate2::Crc::new();
+            crc.update(kind);
+            crc.update(data);
             out.extend_from_slice(kind);
             out.extend_from_slice(data);
-            out.extend_from_slice(&[0; 4]);
+            out.extend_from_slice(&crc.sum().to_be_bytes());
         }
         out
+    }
+
+    pub(in crate::krita) fn bad_last_crc(mut png: Vec<u8>, kind: &[u8; 4]) -> Vec<u8> {
+        let (mut at, mut crc) = (SIGNATURE.len(), None);
+        while at < png.len() {
+            let len = u32::from_be_bytes(png[at..at + 4].try_into().unwrap()) as usize;
+            if &png[at + 4..at + 8] == kind {
+                crc = Some(at + 8 + len);
+            }
+            at += 12 + len;
+        }
+        png[crc.unwrap()] ^= 1;
+        png
     }
 
     fn read(png: &[u8], key: &str) -> Result<Option<String>, KritaError> {
