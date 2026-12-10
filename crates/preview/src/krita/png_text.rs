@@ -354,6 +354,21 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn an_itxt_text_replaces_each_byte_that_fails_to_decode() {
+        // Qt 5.15.7's QImageReader::text returned the expected text for both
+        // chunks.
+        let text = b"\xf0\x9f\x98|\xe2\x82|\x80|\xe2\x82";
+        let compressed = [b"z\0\x01\0\0\0".as_slice(), &zlib(text)].concat();
+        let png = png(&[
+            (b"iTXt", &[b"p\0\0\0\0\0".as_slice(), text].concat()),
+            (b"iTXt", &compressed),
+        ]);
+        let expected = "\u{fffd}\u{fffd}\u{fffd}|\u{fffd}\u{fffd}|\u{fffd}|\u{fffd}\u{fffd}";
+        assert_eq!(read(&png, "p").unwrap().unwrap(), expected);
+        assert_eq!(read(&png, "z").unwrap().unwrap(), expected);
+    }
+
+    #[test]
     fn the_last_chunk_of_a_key_wins() {
         let png = png(&[(b"tEXt", b"k\0first"), (b"tEXt", b"k\0last")]);
         assert_eq!(read(&png, "k").unwrap().unwrap(), "last");
