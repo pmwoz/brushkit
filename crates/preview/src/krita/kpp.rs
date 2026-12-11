@@ -132,7 +132,13 @@ impl Resource {
 /// derives from each keyword, so `preset:` names the preset too, and
 /// simplified, each run of whitespace in the PNG text one space before the XML
 /// parses. A character reference such as `&#9;` is not simplified, nor are the
-/// bytes a `bytearray` param decodes to.
+/// bytes a `bytearray` param decodes to. As in Krita, the text loses its first
+/// `<param name="Texture/Pattern/PatternMD5"><![CDATA[`, with an optional
+/// `type="string"` before or after the name, through the next `]]></param>`,
+/// and every copy of that text, when the value between holds a character
+/// outside base64's alphabet. The value takes at least one character, so an
+/// empty one runs on into the next param. A value of more than 9,999,995
+/// characters is kept. A later such param is not checked.
 ///
 /// Krita skips a compressed text that does not decode and keeps an earlier
 /// one. Here the decode checks of one file share one limit of
@@ -207,7 +213,43 @@ fn read(bytes: &[u8]) -> Result<Parts, KritaError> {
     } else {
         Cow::Borrowed(preset.as_str())
     };
+    let preset = match without_bad_pattern_md5(&preset) {
+        Some(cleaned) => Cow::Owned(cleaned),
+        None => preset,
+    };
     parse_preset(&preset, version)
+}
+
+/// Krita's own cleanup for presets whose `Texture/Pattern/PatternMD5` was
+/// saved as CDATA text that is not base64. It finds the first match of the
+/// regular expression
+/// `<param (?:type="string" )?name="Texture/Pattern/PatternMD5"(?: type="string")?><!\[CDATA\[(.+?)\]\]></param>`
+/// and, when the captured value holds a character outside `[a-zA-Z0-9+/=]`,
+/// returns the preset with every copy of the matched text removed.
+fn without_bad_pattern_md5(preset: &str) -> Option<String> {
+    const CLOSE: &str = "]]></param>";
+    // Past this many characters the lazy capture reaches PCRE2's default
+    // match limit of 10,000,000 in Qt 5.15.7 and 6.9.1 on macOS, which run it
+    // without JIT, so Qt finds no match.
+    const MAX_VALUE_CHARS: usize = 9_999_995;
+    let (start, value) = preset.match_indices("<param ").find_map(|(start, open)| {
+        let rest = &preset[start + open.len()..];
+        let rest = rest.strip_prefix(r#"type="string" "#).unwrap_or(rest);
+        let rest = rest.strip_prefix(r#"name="Texture/Pattern/PatternMD5""#)?;
+        let rest = rest.strip_prefix(r#" type="string""#).unwrap_or(rest);
+        Some((start, rest.strip_prefix("><![CDATA[")?))
+    })?;
+    let value_start = preset.len() - value.len();
+    let first = value.chars().next()?.len_utf8();
+    let value = &value[..first + value[first..].find(CLOSE)?];
+    let end = value_start + value.len() + CLOSE.len();
+    if value.chars().nth(MAX_VALUE_CHARS).is_some() {
+        return None;
+    }
+    value
+        .chars()
+        .any(|c| !(c.is_ascii_alphanumeric() || matches!(c, '+' | '/' | '=')))
+        .then(|| preset.replace(&preset[start..end], ""))
 }
 
 const WHAT: &str = "preset XML";
@@ -875,6 +917,74 @@ pub(super) mod tests {
             preset.embedded_tip().map(|r| r.bytes.as_slice()),
             Some(&[2][..])
         );
+    }
+
+    #[test]
+    fn a_pattern_md5_in_cdata_that_is_not_base64_is_cut_as_krita_cuts_it() {
+        let params = |body: &str| {
+            let body = body.replace('@', "Texture/Pattern/PatternMD5");
+            let preset = parse_kpp(&kpp(
+                "5.0",
+                &format!(r#"<Preset paintopid="p">{body}</Preset>"#),
+            ))
+            .unwrap();
+            let params = preset.params.iter().map(|(name, value)| match value {
+                ParamValue::Text(text) => format!("{name}={text}"),
+                ParamValue::Bytes(_) => unreachable!(),
+            });
+            params
+                .collect::<Vec<_>>()
+                .join(" ")
+                .replace("Texture/Pattern/PatternMD5", "@")
+        };
+        let first = r#"<param type="string" name="@"><![CDATA[*a]]></param>"#;
+        let other = r#"<param name="@"><![CDATA[*b]]></param>"#;
+        for (body, expected) in [
+            (
+                r#"<param name="@" type="string"><![CDATA[*q83vEjRWeJCrze8SNFZ4kA==]]></param><param name="c">x</param>"#.into(),
+                "c=x",
+            ),
+            (
+                r#"<param type="string" name="@"><![CDATA[a b]]></param><param name="c">x</param>"#.into(),
+                "c=x",
+            ),
+            (
+                r#"<param name="@" type="string"><![CDATA[q83vEjRWeJCrze8SNFZ4kA==]]></param>"#.into(),
+                "@=q83vEjRWeJCrze8SNFZ4kA==",
+            ),
+            (
+                r#"<param name="@" type="string">*q83vEjRWeJCrze8SNFZ4kA==</param>"#.into(),
+                "@=*q83vEjRWeJCrze8SNFZ4kA==",
+            ),
+            (
+                r#"<param name="@"><![CDATA[ab]]></param><param name="@"><![CDATA[*b]]></param>"#.into(),
+                "@=*b",
+            ),
+            (format!("{first}{other}{first}"), "@=*b"),
+            (
+                r#"<param name="@"><![CDATA[]]></param><param name="c"><![CDATA[x]]></param><param name="d">y</param>"#.into(),
+                "d=y",
+            ),
+        ] {
+            assert_eq!(params(&body), expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn a_pattern_md5_value_past_the_match_limit_is_kept_as_krita_keeps_it() {
+        let param = |value: &str| {
+            format!(r#"<param name="Texture/Pattern/PatternMD5"><![CDATA[{value}]]></param>"#)
+        };
+        let cut = |chars: usize, after: &str| {
+            without_bad_pattern_md5(&format!(
+                "<Preset>{}{after}</Preset>",
+                param(&"é".repeat(chars))
+            ))
+            .is_some()
+        };
+        assert!(cut(9_999_995, ""));
+        assert!(!cut(9_999_996, ""));
+        assert!(!cut(9_999_996, &param("*b")));
     }
 
     #[test]
