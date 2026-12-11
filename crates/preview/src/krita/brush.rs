@@ -132,9 +132,6 @@ pub(super) fn qt_input_after_prolog(text: &str) -> Option<(&str, Declared<'_>)> 
     s.prolog().then_some((s.rest, s.declared))
 }
 
-/// The general entities a document type's internal subset declares. Their
-/// declarations are not expanded, and neither are parameter entities, so a
-/// reference to an internal parameter entity may declare any name.
 #[derive(Default)]
 pub(super) struct Declared<'a> {
     names: BTreeSet<&'a str>,
@@ -142,8 +139,8 @@ pub(super) struct Declared<'a> {
 }
 
 /// The text QDom reads for `&name;`: a predefined entity's, or empty text
-/// for an entity the document type does not declare. `None` for a name QDom
-/// fails on and for a declared entity.
+/// for an entity the internal subset cannot declare. `None` for a name QDom
+/// fails on and for an entity the internal subset may declare.
 pub(super) fn qt_entity(name: &str, declared: &Declared) -> Option<&'static str> {
     if name.is_empty() || name_len(name) < name.len() {
         return None;
@@ -177,7 +174,6 @@ pub(super) fn qt_reads_after_root(text: &str) -> bool {
 struct Scan<'a> {
     rest: &'a str,
     declared: Declared<'a>,
-    /// The parameter entities the internal subset declares with a value.
     parameter_entities: BTreeSet<&'a str>,
 }
 

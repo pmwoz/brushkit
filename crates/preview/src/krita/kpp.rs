@@ -1212,8 +1212,7 @@ pub(super) mod tests {
 
     /// Qt 5.15.7 reads each of these presets. It expands `e` where the
     /// document type or a parameter entity it references declares it, as in
-    /// all but the last. This reader expands neither, so a reference that a
-    /// declaration may cover fails.
+    /// all but the last.
     #[test]
     fn an_entity_the_document_type_may_declare_fails_where_qdom_reads_it() {
         let read = |text: &str| {
