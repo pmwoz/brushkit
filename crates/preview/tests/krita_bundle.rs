@@ -302,3 +302,84 @@ fn resources_carry_their_tags() {
         }]
     );
 }
+
+/// Each expected result comes from Qt 5.15.7's `QDomDocument::setContent` on
+/// the same text, with namespace processing for the manifest and without it
+/// for meta, as Krita 5 reads them.
+#[test]
+fn a_manifest_and_meta_end_at_their_first_u_fffe_or_u_ffff_as_qdom_reads_them() {
+    let manifest = |path: &str, tag: &str| {
+        format!(
+            r#"{MANIFEST_OPEN} <manifest:file-entry manifest:media-type="brushes" manifest:full-path="{path}" manifest:md5sum="01"><manifest:tags><manifest:tag>{tag}</manifest:tag></manifest:tags></manifest:file-entry>
+{MANIFEST_CLOSE}"#
+        )
+    };
+    let meta = |title: &str, value: &str| {
+        format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<meta:meta xmlns:meta="urn:oasis:names:tc:opendocument:xmlns:meta:1.0" xmlns:dc="http://purl.org/dc/elements/1.1">
+ <dc:title>{title}</dc:title>
+ <meta:meta-userdefined meta:name="tag" meta:value="{value}"/>
+</meta:meta>"#
+        )
+    };
+    let open = |manifest: &str, meta: &str| {
+        let bytes = zip_with(&[
+            ("META-INF/manifest.xml", manifest.as_bytes()),
+            ("meta.xml", meta.as_bytes()),
+            ("brushes/a.png", b"a".as_slice()),
+        ]);
+        Bundle::open(&bytes).map(|b| (b.resources().len(), b.meta().elements["dc:title"].clone()))
+    };
+    let (plain_manifest, plain_meta) = (manifest("brushes/a.png", "Ink"), meta("T", "Ink"));
+    for end in ["\u{fffe}", "\u{ffff}"] {
+        let comment = format!("<!--{end}-->");
+        for (manifest, meta) in [
+            (
+                manifest(&format!("brushes/a{end}.png"), "Ink"),
+                plain_meta.clone(),
+            ),
+            (
+                manifest("brushes/a.png", &format!("I{end}nk")),
+                plain_meta.clone(),
+            ),
+            (
+                plain_manifest.replacen(
+                    "<manifest:manifest",
+                    &format!("{comment}<manifest:manifest"),
+                    1,
+                ),
+                plain_meta.clone(),
+            ),
+            (plain_manifest.clone(), meta("T", &format!("I{end}nk"))),
+            (plain_manifest.clone(), meta(&format!("T{end}U"), "Ink")),
+            (
+                plain_manifest.clone(),
+                plain_meta.replacen("<meta:meta", &format!("{comment}<meta:meta"), 1),
+            ),
+        ] {
+            assert!(
+                matches!(open(&manifest, &meta), Err(KritaError::Malformed(_))),
+                "{manifest:?} {meta:?}"
+            );
+        }
+        let latin1 = |text: &str| {
+            text.replacen("UTF-8", "ISO-8859-1", 1)
+                .replacen("?>", &format!("?>{comment}"), 1)
+        };
+        for (manifest, meta) in [
+            (format!("{plain_manifest}{end}"), plain_meta.clone()),
+            (plain_manifest.clone(), format!("{plain_meta}{end}")),
+            (format!("{plain_manifest}{end}<junk"), plain_meta.clone()),
+            (plain_manifest.clone(), format!("{plain_meta}{end}<junk")),
+            (latin1(&plain_manifest), plain_meta.clone()),
+            (plain_manifest.clone(), latin1(&plain_meta)),
+        ] {
+            assert_eq!(
+                open(&manifest, &meta).unwrap(),
+                (1, "T".to_string()),
+                "{manifest:?} {meta:?}"
+            );
+        }
+    }
+}

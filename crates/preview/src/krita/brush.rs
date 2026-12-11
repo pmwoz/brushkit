@@ -2,6 +2,7 @@
 //! Each field takes the default Krita's factory for the tip's type uses when
 //! the attribute is absent, so a missing attribute reads as Krita reads it.
 
+use super::xml::qt_input;
 use super::{malformed, too_large, KritaError, MAX_PRESET_XML_BYTES};
 use quick_xml::escape::resolve_predefined_entity;
 use std::collections::{BTreeMap, BTreeSet};
@@ -184,13 +185,9 @@ struct Scan<'a> {
 }
 
 impl<'a> Scan<'a> {
-    /// Qt 5's XML reader takes U+FFFE and U+FFFF as the end of its input.
     fn new(text: &'a str) -> Self {
         Scan {
-            rest: text
-                .split(['\u{fffe}', '\u{ffff}'])
-                .next()
-                .unwrap_or_default(),
+            rest: qt_input(text),
             declared_entities: BTreeSet::new(),
             internal_parameter_entities: BTreeSet::new(),
             references_internal_parameter_entity: false,

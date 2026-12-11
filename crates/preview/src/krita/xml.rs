@@ -12,6 +12,14 @@ pub(super) fn error(what: &str, e: impl std::fmt::Display) -> KritaError {
     malformed(format!("{what}: {e}"))
 }
 
+/// The text Qt 5's XML reader reads: it takes U+FFFE and U+FFFF as the end of
+/// its input.
+pub(super) fn qt_input(text: &str) -> &str {
+    text.split(['\u{fffe}', '\u{ffff}'])
+        .next()
+        .unwrap_or_default()
+}
+
 /// The qualified name of an element or attribute.
 pub(super) fn name(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
