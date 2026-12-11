@@ -805,6 +805,7 @@ pub(super) mod tests {
             r#"<!DOCTYPE x [<!ENTITY e "v">]><Brush type="auto_brush">&e; &<MaskGenerator diameter="5"/></Brush>"#,
             r#"<!DOCTYPE x [<!ENTITY e "v">]><Brush type="auto_brush"><x a="&e;" b></Brush>"#,
             r#"<!DOCTYPE x [<!ENTITY e "v">]><Brush type="auto_brush"><MaskGenerator a="&e;<"/></Brush>"#,
+            r#"<!DOCTYPE x [<!ENTITY % d "<!ENTITY e 'v'>"> %d;]><Brush type="png_brush" filename="&e;"/>"#,
         ] {
             assert!(
                 matches!(brush_both_ways(text), Err(KritaError::Malformed(_))),
@@ -1118,8 +1119,10 @@ pub(super) mod tests {
 
     /// Each value read is what Qt 5.15.7's `QDomDocument::setContent` reads
     /// from the same preset once `QImageReader::text` returns it. Qt fails
-    /// each text of the first list. It expands the entity each text of the
-    /// second list declares, which this reader does not.
+    /// each text of the first list and reads the others. In those of the
+    /// second list and the last two, the document type or a parameter entity
+    /// it references declares `e`, or may declare it, and this reader expands
+    /// neither.
     #[test]
     fn an_entity_in_a_preset_attribute_reads_as_qdom_reads_it() {
         let read = |text: &str| {
@@ -1148,6 +1151,18 @@ pub(super) mod tests {
             ),
             (
                 r#"<!DOCTYPE Preset [<!ENTITY % e "v">]><Preset name="a&e;" paintopid="paintbrush"/>"#,
+                "a",
+            ),
+            (
+                r#"<!DOCTYPE Preset [<!ENTITY % d SYSTEM "x.dtd"> %d;]><Preset name="a&e;" paintopid="paintbrush"/>"#,
+                "a",
+            ),
+            (
+                r#"<!DOCTYPE Preset [%d;]><Preset name="a&e;" paintopid="paintbrush"/>"#,
+                "a",
+            ),
+            (
+                r#"<!DOCTYPE Preset [<!ENTITY % d "<!ENTITY e 'v'>">]><Preset name="a&e;" paintopid="paintbrush"/>"#,
                 "a",
             ),
             (r#"<Preset name="a&e-1.x:y;" paintopid="paintbrush"/>"#, "a"),
@@ -1210,6 +1225,16 @@ pub(super) mod tests {
                     Err(KritaError::Malformed(_))
                 ),
                 "{preset:?}"
+            );
+        }
+        for doctype in [
+            r#"<!DOCTYPE Preset [<!ENTITY % d "<!ENTITY e 'v'>"> %d;]>"#,
+            r#"<!DOCTYPE Preset [<!ENTITY % d "<!ENTITY f 'v'>"> %d;]>"#,
+        ] {
+            let text = format!(r#"{doctype}<Preset name="a&e;" paintopid="paintbrush"/>"#);
+            assert!(
+                matches!(read(&text), Err(KritaError::Malformed(_))),
+                "{text:?}"
             );
         }
     }
