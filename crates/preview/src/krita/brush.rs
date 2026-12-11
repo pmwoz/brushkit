@@ -138,6 +138,28 @@ pub(super) struct Declared<'a> {
     may_declare_any_name: bool,
 }
 
+impl<'a> Declared<'a> {
+    /// Takes the general entities a referenced internal parameter entity
+    /// declares. A value whose replacement text holds a character or
+    /// parameter entity reference may declare any name.
+    fn declare_from(&mut self, value: &'a str) {
+        if value.contains(['&', '%']) {
+            self.may_declare_any_name = true;
+            return;
+        }
+        for (_, rest) in value
+            .match_indices("<!ENTITY")
+            .map(|(i, m)| value.split_at(i + m.len()))
+        {
+            let rest = rest.trim_start_matches([' ', '\t', '\r', '\n']);
+            let name = &rest[..name_len(rest)];
+            if !name.is_empty() {
+                self.names.insert(name);
+            }
+        }
+    }
+}
+
 /// The text QDom reads for `&name;`: a predefined entity's, or empty text
 /// for an entity the internal subset cannot declare. `None` for a name QDom
 /// fails on and for an entity the internal subset may declare.
@@ -174,7 +196,7 @@ pub(super) fn qt_reads_after_root(text: &str) -> bool {
 struct Scan<'a> {
     rest: &'a str,
     declared: Declared<'a>,
-    internal_parameter_entities: BTreeSet<&'a str>,
+    parameter_entities: BTreeMap<&'a str, Option<&'a str>>,
 }
 
 impl<'a> Scan<'a> {
@@ -186,7 +208,7 @@ impl<'a> Scan<'a> {
                 .next()
                 .unwrap_or_default(),
             declared: Declared::default(),
-            internal_parameter_entities: BTreeSet::new(),
+            parameter_entities: BTreeMap::new(),
         }
     }
 
@@ -386,8 +408,9 @@ impl<'a> Scan<'a> {
             } else if self.eat("%") {
                 match self.name() {
                     Some(name) if self.eat(";") => {
-                        self.declared.may_declare_any_name |=
-                            self.internal_parameter_entities.contains(name);
+                        if let Some(Some(value)) = self.parameter_entities.get(name) {
+                            self.declared.declare_from(value);
+                        }
                         true
                     }
                     _ => false,
@@ -401,13 +424,17 @@ impl<'a> Scan<'a> {
                     Some(rest) => (true, rest.trim_start_matches(space)),
                     None => (false, rest),
                 };
-                let (name, value) = rest.split_at(name_len(rest));
+                let (name, rest) = rest.split_at(name_len(rest));
                 if !name.is_empty() && !parameter {
                     self.declared.names.insert(name);
-                } else if !name.is_empty()
-                    && value.trim_start_matches(space).starts_with(['"', '\''])
-                {
-                    self.internal_parameter_entities.insert(name);
+                } else if !name.is_empty() {
+                    let rest = rest.trim_start_matches(space);
+                    let value = ['"', '\'']
+                        .into_iter()
+                        .find(|&q| rest.starts_with(q))
+                        .and_then(|q| rest[1..].split_once(q))
+                        .map(|(value, _)| value);
+                    self.parameter_entities.entry(name).or_insert(value);
                 }
                 self.markup_declaration(false)
             } else if self.eat("<!ELEMENT") || self.eat("<!NOTATION") {
@@ -614,8 +641,9 @@ fn char_reference(reference: &str) -> Option<u32> {
 /// attributes and a `<MaskGenerator>` whose start tag completed. A repeated
 /// attribute keeps its last value and an unknown entity reads as empty text.
 /// A text in which Krita finds no brush is [`KritaError::Malformed`], and so
-/// is one whose start tags or character data refer to an entity its document
-/// type declares before QDom's first error. A `text` over
+/// is one whose start tags or character data refer to an entity its internal
+/// subset declares, or may declare through a parameter entity, before QDom's
+/// first error. A `text` over
 /// [`MAX_PRESET_XML_BYTES`] is [`KritaError::TooLarge`].
 pub fn parse_brush_definition(text: &str) -> Result<BrushDefinition, KritaError> {
     if text.len() > MAX_PRESET_XML_BYTES {

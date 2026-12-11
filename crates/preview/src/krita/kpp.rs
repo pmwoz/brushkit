@@ -738,6 +738,8 @@ pub(super) mod tests {
             (r#"<Brush type="png_brush" filename="tip.png" a="&#xD83D;&#xDE00;"/>"#.into(), "tip.png", a("\u{1f600}")),
             (r#"<Brush type="png_brush" filename="tip.png" a="x&#9;y	z"/>"#.into(), "tip.png", a("x\ty\tz")),
             (r#"<!DOCTYPE x [<!ENTITY % e "v">]><Brush type="png_brush" filename="tip.png" a="&e;"/>"#.into(), "tip.png", a("")),
+            (r#"<!DOCTYPE x [<!ENTITY % d "<!ENTITY f 'v'>"> %d;]><Brush type="png_brush" filename="t&e;ip.png"/>"#.into(), "tip.png", BTreeMap::new()),
+            (r#"<!DOCTYPE x [<!ENTITY % d SYSTEM "x.dtd"> <!ENTITY % d "<!ENTITY e 'v'>"> %d;]><Brush type="png_brush" filename="t&e;ip.png"/>"#.into(), "tip.png", BTreeMap::new()),
             ("<Brush type=\"png_brush\" filename=\"tip.png\" a\u{301}=\"&x\u{301};\"/>".into(), "tip.png", BTreeMap::from([("a\u{301}".to_string(), String::new())])),
         ] {
             assert_eq!(file(&text), (file_name.to_string(), attributes), "{text:?}");
@@ -1160,6 +1162,18 @@ pub(super) mod tests {
                 r#"<!DOCTYPE Preset [<!ENTITY % d "<!ENTITY e 'v'>">]><Preset name="a&e;" paintopid="paintbrush"/>"#,
                 "a",
             ),
+            (
+                r#"<!DOCTYPE Preset [<!ENTITY % d "<!ENTITY f 'v'>"> %d;]><Preset name="a&e;" paintopid="paintbrush"/>"#,
+                "a",
+            ),
+            (
+                r#"<!DOCTYPE Preset [<!ENTITY % d SYSTEM "x.dtd"> <!ENTITY % d "<!ENTITY e 'v'>"> %d;]><Preset name="a&e;" paintopid="paintbrush"/>"#,
+                "a",
+            ),
+            (
+                r#"<!DOCTYPE Preset [<!ENTITY % d "<!ENTITY f 'v'>"> <!ENTITY % d "<!ENTITY e 'v'>"> %d;]><Preset name="a&e;" paintopid="paintbrush"/>"#,
+                "a",
+            ),
             (r#"<Preset name="a&e-1.x:y;" paintopid="paintbrush"/>"#, "a"),
             ("<Preset name=\"a&\u{e9};\" paintopid=\"paintbrush\"/>", "a"),
             (
@@ -1210,9 +1224,8 @@ pub(super) mod tests {
         }
     }
 
-    /// Qt 5.15.7 reads each of these presets. It expands `e` where the
-    /// document type or a parameter entity it references declares it, as in
-    /// all but the last.
+    /// Qt 5.15.7 reads each of these presets and expands `e`, which the
+    /// document type or a parameter entity it references declares.
     #[test]
     fn an_entity_the_document_type_may_declare_fails_where_qdom_reads_it() {
         let read = |text: &str| {
@@ -1239,7 +1252,9 @@ pub(super) mod tests {
         }
         for doctype in [
             r#"<!DOCTYPE Preset [<!ENTITY % d "<!ENTITY e 'v'>"> %d;]>"#,
-            r#"<!DOCTYPE Preset [<!ENTITY % d "<!ENTITY f 'v'>"> %d;]>"#,
+            "<!DOCTYPE Preset [<!ENTITY % d \"<!ENTITY\n e 'v'>\"> %d;]>",
+            r#"<!DOCTYPE Preset [<!ENTITY % d "<!ENTITY f 'v'><!ENTITY e 'w'>"> %d;]>"#,
+            r#"<!DOCTYPE Preset [<!ENTITY % d "&#60;!ENTITY e 'v'>"> %d;]>"#,
         ] {
             let text = format!(r#"{doctype}<Preset name="a&e;" paintopid="paintbrush"/>"#);
             assert!(
