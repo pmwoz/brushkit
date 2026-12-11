@@ -233,15 +233,20 @@ impl<'a> TextChunk<'a> {
             }
             Payload::Zlib(stream) => Cow::Owned(inflate(stream, what, limit)?),
         };
-        let bytes = split_nul(&bytes).map_or(&bytes[..], |(text, _)| text);
+        let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
         let TextChunk::International(_) = self else {
-            return Ok(latin1(bytes));
+            return Ok(latin1(&bytes[..end]));
         };
-        let mut text = String::with_capacity(bytes.len());
-        for chunk in bytes.utf8_chunks() {
-            text.push_str(chunk.valid());
-            text.extend(repeat_n(REPLACEMENT_CHARACTER, chunk.invalid().len()));
-        }
+        let mut bytes = bytes.into_owned();
+        bytes.truncate(end);
+        let mut text = String::from_utf8(bytes).unwrap_or_else(|e| {
+            let mut text = String::with_capacity(e.as_bytes().len());
+            for chunk in e.as_bytes().utf8_chunks() {
+                text.push_str(chunk.valid());
+                text.extend(repeat_n(REPLACEMENT_CHARACTER, chunk.invalid().len()));
+            }
+            text
+        });
         if text.starts_with('\u{feff}') {
             text.remove(0);
         }
