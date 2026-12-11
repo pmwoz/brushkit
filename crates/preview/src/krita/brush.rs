@@ -139,9 +139,6 @@ pub(super) struct Declared<'a> {
 }
 
 impl<'a> Declared<'a> {
-    /// Takes the general entities a referenced internal parameter entity
-    /// declares. A value whose replacement text holds a character or
-    /// parameter entity reference may declare any name.
     fn declare_from(&mut self, value: &'a str) {
         if value.contains(['&', '%']) {
             self.may_declare_any_name = true;
