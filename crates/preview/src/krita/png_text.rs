@@ -64,13 +64,13 @@ pub(super) fn find<'a, const N: usize>(
         }
         let end = 8 + len as usize + 4;
         let data = &rest.get(..end).ok_or_else(truncated)?[8..end - 4];
-        // libpng drops a zTXt or iTXt whose keyword has no terminator and a
-        // zTXt whose keyword is over 79 bytes. A tEXt with no terminator is
-        // all keyword and an empty text.
+        // libpng drops a tEXt under 2 bytes, a zTXt or iTXt whose keyword has
+        // no terminator and a zTXt whose keyword is over 79 bytes. A tEXt with
+        // no terminator is all keyword and an empty text.
         let (chunk, split): (fn(&'a [u8]) -> TextChunk<'a>, _) = match &header[4..8] {
             b"tEXt" => (
                 TextChunk::Text,
-                Some(split_nul(data).unwrap_or((data, &[]))),
+                (data.len() >= 2).then(|| split_nul(data).unwrap_or((data, &[]))),
             ),
             b"zTXt" => (
                 TextChunk::Compressed,
@@ -441,7 +441,7 @@ pub(super) mod tests {
     #[test]
     fn a_text_with_no_nul_is_a_keyword_with_an_empty_text() {
         // Qt 5.15.7's QImageReader::text returned the expected texts for
-        // these keywords after an earlier preset.
+        // these chunks after an earlier text of the same key.
         let cases: [(&[u8], &str); 3] = [
             (b"preset", ""),
             (b"x\n\npreset", ""),
@@ -453,6 +453,16 @@ pub(super) mod tests {
         for (keyword, expected) in cases {
             let png = png(&[(b"tEXt", b"preset\0earlier"), (b"tEXt", keyword)]);
             assert_eq!(read(&png, "preset").unwrap().unwrap(), expected);
+        }
+    }
+
+    #[test]
+    fn a_text_under_two_bytes_is_dropped() {
+        // Qt 5.15.7's QImageReader::text returned the expected texts.
+        for (key, expected) in [("p", "earlier"), ("pp", "")] {
+            let earlier = [key.as_bytes(), b"\0earlier"].concat();
+            let png = png(&[(b"tEXt", &earlier), (b"tEXt", key.as_bytes())]);
+            assert_eq!(read(&png, key).unwrap().unwrap(), expected);
         }
     }
 
