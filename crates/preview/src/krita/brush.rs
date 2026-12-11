@@ -118,7 +118,8 @@ const WHAT: &str = "brush_definition";
 /// `<Brush>` reads up to the first error, and `None` means Krita finds no
 /// brush. This does not check the grammar of the declarations inside a
 /// document type's internal subset or expand the entities they declare: a
-/// reference it reads to a declared general entity fails.
+/// reference it reads to a general entity the subset declares, or may declare
+/// through a parameter entity, fails.
 pub(super) fn read_brush(text: &str) -> Result<Option<BrushDefinition>, KritaError> {
     let mut s = Scan::new(text);
     if !(s.prolog() && s.eat("<")) {
@@ -140,7 +141,8 @@ pub(super) struct Declared<'a> {
 
 impl<'a> Declared<'a> {
     fn declare_from(&mut self, value: &'a str) {
-        if value.contains(['&', '%']) {
+        let holds_reference = value.contains(['&', '%']);
+        if holds_reference {
             self.may_declare_any_name = true;
             return;
         }
