@@ -229,10 +229,11 @@ fn read_required(zip: &mut Zip, path: &str, limit: usize) -> Result<Vec<u8>, Kri
     read(zip, path, limit)
 }
 
-/// The text of an XML member, without a byte order mark.
+/// The text of an XML member as Krita's QDom reads it: without a byte order
+/// mark and up to its first U+FFFE or U+FFFF.
 fn utf8<'b>(bytes: &'b [u8], what: &str) -> Result<&'b str, KritaError> {
     let text = std::str::from_utf8(bytes).map_err(|e| xml::error(what, e))?;
-    Ok(text.strip_prefix('\u{feff}').unwrap_or(text))
+    Ok(xml::qt_input(text.strip_prefix('\u{feff}').unwrap_or(text)))
 }
 
 /// Reads the manifest as Krita does, with namespaces: the root must be
