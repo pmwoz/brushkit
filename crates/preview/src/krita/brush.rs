@@ -120,11 +120,6 @@ const WHAT: &str = "brush_definition";
 /// document type's internal subset or expand the entities they declare: a
 /// reference it reads to a declared general entity fails.
 pub(super) fn read_brush(text: &str) -> Result<Option<BrushDefinition>, KritaError> {
-    // Qt's XML reader takes U+FFFE and U+FFFF as the end of its input.
-    let text = text
-        .split(['\u{fffe}', '\u{ffff}'])
-        .next()
-        .unwrap_or_default();
     let mut s = Scan::new(text);
     if !(s.prolog() && s.eat("<")) {
         return Ok(None);
@@ -132,8 +127,8 @@ pub(super) fn read_brush(text: &str) -> Result<Option<BrushDefinition>, KritaErr
     s.brush()
 }
 
-/// `text` from the `<` of its root element on, or `None` when
-/// `QDomDocument::setContent` fails before the root.
+/// `text` from the `<` of its root element up to its first U+FFFE or
+/// U+FFFF, or `None` when `QDomDocument::setContent` fails before the root.
 pub(super) fn after_prolog(text: &str) -> Option<&str> {
     let mut s = Scan::new(text);
     s.prolog().then_some(s.rest)
@@ -145,9 +140,13 @@ struct Scan<'a> {
 }
 
 impl<'a> Scan<'a> {
+    /// Qt 5's XML reader takes U+FFFE and U+FFFF as the end of its input.
     fn new(text: &'a str) -> Self {
         Scan {
-            rest: text,
+            rest: text
+                .split(['\u{fffe}', '\u{ffff}'])
+                .next()
+                .unwrap_or_default(),
             declared_entities: BTreeSet::new(),
         }
     }
