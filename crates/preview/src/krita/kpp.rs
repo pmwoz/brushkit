@@ -878,6 +878,61 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn a_pattern_md5_in_cdata_that_is_not_base64_is_cut_as_krita_cuts_it() {
+        let params = |body: &str| {
+            let body = body.replace('@', "Texture/Pattern/PatternMD5");
+            let preset = parse_kpp(&kpp(
+                "5.0",
+                &format!(r#"<Preset paintopid="p">{body}</Preset>"#),
+            ))
+            .unwrap();
+            let params = preset.params.iter().map(|(name, value)| match value {
+                ParamValue::Text(text) => format!("{name}={text}"),
+                ParamValue::Bytes(_) => unreachable!(),
+            });
+            params
+                .collect::<Vec<_>>()
+                .join(" ")
+                .replace("Texture/Pattern/PatternMD5", "@")
+        };
+        let first = r#"<param type="string" name="@"><![CDATA[*a]]></param>"#;
+        let other = r#"<param name="@"><![CDATA[*b]]></param>"#;
+        for (body, expected) in [
+            (
+                r#"<param name="@" type="string"><![CDATA[*q83vEjRWeJCrze8SNFZ4kA==]]></param><param name="c">x</param>"#.into(),
+                "c=x",
+            ),
+            (
+                r#"<param type="string" name="@"><![CDATA[a b]]></param><param name="c">x</param>"#.into(),
+                "c=x",
+            ),
+            (
+                r#"<param name="@" type="string"><![CDATA[q83vEjRWeJCrze8SNFZ4kA==]]></param>"#.into(),
+                "@=q83vEjRWeJCrze8SNFZ4kA==",
+            ),
+            (
+                r#"<param name="@" type="string">*q83vEjRWeJCrze8SNFZ4kA==</param>"#.into(),
+                "@=*q83vEjRWeJCrze8SNFZ4kA==",
+            ),
+            // Only the first match is checked.
+            (
+                r#"<param name="@"><![CDATA[ab]]></param><param name="@"><![CDATA[*b]]></param>"#.into(),
+                "@=*b",
+            ),
+            // Every copy of the first match's text goes, another match stays.
+            (format!("{first}{other}{first}"), "@=*b"),
+            // `(.+?)` takes at least one character, so an empty value runs on
+            // to the next close.
+            (
+                r#"<param name="@"><![CDATA[]]></param><param name="c"><![CDATA[x]]></param><param name="d">y</param>"#.into(),
+                "d=y",
+            ),
+        ] {
+            assert_eq!(params(&body), expected, "{body}");
+        }
+    }
+
+    #[test]
     fn bytearray_params_decode_as_qt_does() {
         let decode = |value: &str| {
             let xml = format!(
