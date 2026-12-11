@@ -135,7 +135,7 @@ pub(super) fn qt_input_after_prolog(text: &str) -> Option<(&str, Declared<'_>)> 
 #[derive(Default)]
 pub(super) struct Declared<'a> {
     names: BTreeSet<&'a str>,
-    any: bool,
+    may_declare_any_name: bool,
 }
 
 /// The text QDom reads for `&name;`: a predefined entity's, or empty text
@@ -147,7 +147,7 @@ pub(super) fn qt_entity(name: &str, declared: &Declared) -> Option<&'static str>
     }
     match resolve_predefined_entity(name) {
         Some(text) => Some(text),
-        None if declared.any || declared.names.contains(name) => None,
+        None if declared.may_declare_any_name || declared.names.contains(name) => None,
         None => Some(""),
     }
 }
@@ -174,7 +174,7 @@ pub(super) fn qt_reads_after_root(text: &str) -> bool {
 struct Scan<'a> {
     rest: &'a str,
     declared: Declared<'a>,
-    parameter_entities: BTreeSet<&'a str>,
+    internal_parameter_entities: BTreeSet<&'a str>,
 }
 
 impl<'a> Scan<'a> {
@@ -186,7 +186,7 @@ impl<'a> Scan<'a> {
                 .next()
                 .unwrap_or_default(),
             declared: Declared::default(),
-            parameter_entities: BTreeSet::new(),
+            internal_parameter_entities: BTreeSet::new(),
         }
     }
 
@@ -278,10 +278,10 @@ impl<'a> Scan<'a> {
         Ok((end == text.len()).then_some(read))
     }
 
-    /// A checked value with its references read as QDom reads them. An
-    /// unknown entity is empty text. A character reference past U+FFFF is the
-    /// two UTF-16 code units Qt computes, which past U+10FFFF are no valid
-    /// pair. A lone surrogate becomes U+FFFD here.
+    /// A checked value with its references read as QDom reads them. An entity
+    /// the internal subset cannot declare is empty text. A character reference
+    /// past U+FFFF is the two UTF-16 code units Qt computes, which past
+    /// U+10FFFF are no valid pair. A lone surrogate becomes U+FFFD here.
     fn expanded(&self, value: &str) -> Result<String, KritaError> {
         let mut parts = value.split('&');
         let mut units: Vec<u16> = parts.next().unwrap_or_default().encode_utf16().collect();
@@ -297,7 +297,7 @@ impl<'a> Scan<'a> {
                     Some(text) => units.extend(text.encode_utf16()),
                     None => {
                         return Err(malformed(format!(
-                            "{WHAT} uses &{reference};, which its document type declares"
+                            "{WHAT} uses &{reference};, which its internal subset may declare"
                         )))
                     }
                 },
@@ -386,7 +386,8 @@ impl<'a> Scan<'a> {
             } else if self.eat("%") {
                 match self.name() {
                     Some(name) if self.eat(";") => {
-                        self.declared.any |= self.parameter_entities.contains(name);
+                        self.declared.may_declare_any_name |=
+                            self.internal_parameter_entities.contains(name);
                         true
                     }
                     _ => false,
@@ -406,7 +407,7 @@ impl<'a> Scan<'a> {
                 } else if !name.is_empty()
                     && value.trim_start_matches(space).starts_with(['"', '\''])
                 {
-                    self.parameter_entities.insert(name);
+                    self.internal_parameter_entities.insert(name);
                 }
                 self.markup_declaration(false)
             } else if self.eat("<!ELEMENT") || self.eat("<!NOTATION") {
