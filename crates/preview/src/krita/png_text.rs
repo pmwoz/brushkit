@@ -216,11 +216,10 @@ impl<'a> TextChunk<'a> {
         }
     }
 
-    /// The chunk's text up to its first NUL, as libpng hands it to Qt, from at
-    /// most `limit` bytes, the NUL and the bytes after it included. `tEXt` and
-    /// `zTXt` are Latin-1 and `iTXt` is UTF-8 without a leading BOM, as Qt's
-    /// `QString::fromUtf8` reads them: each byte where UTF-8 decoding fails
-    /// becomes U+FFFD.
+    /// The chunk's text up to its first NUL, as libpng hands it to Qt.
+    /// `tEXt` and `zTXt` are Latin-1 and `iTXt` is UTF-8 without a leading
+    /// BOM, as Qt's `QString::fromUtf8` reads them: each byte where UTF-8
+    /// decoding fails becomes U+FFFD.
     fn read(self, what: &str, limit: usize) -> Result<String, KritaError> {
         let bytes = match self
             .payload()
