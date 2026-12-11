@@ -484,6 +484,8 @@ fn content_after_a_manifest_or_meta_root_fails_as_qdom_fails_it() {
         for text in [
             format!("{root:<1024}\u{feff}\u{feff}"),
             format!("\u{feff}{root:<1021}\u{feff}<?pi?>"),
+            format!("{:<1023}\u{feff}<?pi?>", format!("{root}<!--\u{e9}-->")),
+            format!("{:<2046}\u{feff}<?pi?>", format!("{root:<1024}\u{feff}")),
         ] {
             assert!(matches!(with(text), Err(KritaError::Malformed(_))));
         }

@@ -260,12 +260,12 @@ fn after_root(bytes: &[u8], text: &str, root_end: u64, what: &str) -> Result<(),
     }
 }
 
-/// Qt reads a member from its device 1,024 bytes at a time. Unless the member
-/// starts with a byte order mark, Qt drops a U+FEFF that is the first
-/// character it decodes from a later block.
+/// Qt reads a member from its device 1,024 bytes at a time. Until it has
+/// decoded a character outside ASCII, a byte order mark included, it drops a
+/// U+FEFF that is the first character it decodes from a later block.
 fn qt_drops_feff_at(bytes: &[u8], offset: usize) -> bool {
     let end = offset + 2;
-    !bytes.starts_with("\u{feff}".as_bytes()) && end >= 1024 && end % 1024 <= 2
+    end >= 1024 && end % 1024 <= 2 && bytes[..offset].is_ascii()
 }
 
 fn declares_other_encoding(text: &str) -> bool {
