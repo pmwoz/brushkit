@@ -73,7 +73,6 @@ fn empty_blocks_then_preset(block: fn(&mut Bits), bytes: usize) -> Vec<u8> {
     [&stored[..2], &blocks, &stored[2..]].concat()
 }
 
-/// A stream of `len` bytes that stores `PRESET` with spaces inside its root.
 fn spaced_preset(len: usize) -> Vec<u8> {
     let blocks = (len - 6).div_ceil(5 + 0xFFFF);
     let (open, close) = PRESET.split_at(PRESET.find("</").expect("a closing tag"));
