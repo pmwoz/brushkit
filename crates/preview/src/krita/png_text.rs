@@ -64,9 +64,9 @@ pub(super) fn find<'a, const N: usize>(
         }
         let end = 8 + len as usize + 4;
         let data = &rest.get(..end).ok_or_else(truncated)?[8..end - 4];
-        // libpng drops a tEXt under 2 bytes, a zTXt or iTXt whose keyword has
-        // no terminator and a zTXt whose keyword is over 79 bytes. A tEXt with
-        // no terminator is all keyword and an empty text.
+        // libpng drops a tEXt under 2 bytes and a zTXt or iTXt whose keyword
+        // has no terminator or is over 79 bytes. A tEXt with no terminator is
+        // all keyword and an empty text.
         let (chunk, split): (fn(&'a [u8]) -> TextChunk<'a>, _) = match &header[4..8] {
             b"tEXt" => (
                 TextChunk::Text,
@@ -76,7 +76,10 @@ pub(super) fn find<'a, const N: usize>(
                 TextChunk::Compressed,
                 split_nul(data).filter(|(keyword, _)| keyword.len() <= 79),
             ),
-            b"iTXt" => (TextChunk::International, split_nul(data)),
+            b"iTXt" => (
+                TextChunk::International,
+                split_nul(data).filter(|(keyword, _)| keyword.len() <= 79),
+            ),
             b"IDAT" | b"IEND" => break,
             _ => {
                 rest = &rest[end..];
