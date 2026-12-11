@@ -135,8 +135,6 @@ pub(super) fn qt_input_after_prolog(text: &str) -> Option<(&str, Declared<'_>)> 
 #[derive(Default)]
 pub(super) struct Declared<'a> {
     names: BTreeSet<&'a str>,
-    /// A referenced internal parameter entity may declare any name.
-    /// `read_brush` does not count it.
     may_declare_any_name: bool,
 }
 
