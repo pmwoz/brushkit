@@ -305,9 +305,7 @@ fn resources_carry_their_tags() {
 
 /// Each expected result comes from Qt 5.15.7's `QDomDocument::setContent` on
 /// the same text, with namespace processing for the manifest and without it
-/// for meta, as Krita 5 reads them. Qt decodes a text that declares
-/// ISO-8859-1 as Latin-1, where the bytes of U+FFFE or U+FFFF are three
-/// ordinary characters.
+/// for meta, as Krita 5 reads them.
 #[test]
 fn a_manifest_and_meta_end_at_their_first_u_fffe_or_u_ffff_as_qdom_reads_them() {
     let manifest = |path: &str, tag: &str| {

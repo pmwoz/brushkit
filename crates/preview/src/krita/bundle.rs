@@ -229,8 +229,7 @@ fn read_required(zip: &mut Zip, path: &str, limit: usize) -> Result<Vec<u8>, Kri
     read(zip, path, limit)
 }
 
-/// Qt cuts only a text it decodes as UTF-8. A text that declares another
-/// encoding still reads whole as UTF-8, as before.
+/// Qt cuts only a text it decodes as UTF-8.
 fn qdom_text<'b>(bytes: &'b [u8], what: &str) -> Result<&'b str, KritaError> {
     let text = std::str::from_utf8(bytes).map_err(|e| xml::error(what, e))?;
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
