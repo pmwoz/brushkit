@@ -1,7 +1,7 @@
 //! Krita presets, `.kpp`: a PNG whose image is the thumbnail and whose text
 //! chunks carry the preset.
 
-use super::brush::{qt_input_after_prolog, read_brush, BrushDefinition, Tip};
+use super::brush::{qt_input_after_prolog, qt_reads_after_root, read_brush, BrushDefinition, Tip};
 use super::xml::{self, attributes, Text};
 use super::{malformed, png_text, too_large, KritaError};
 use base64::alphabet::STANDARD;
@@ -219,8 +219,9 @@ enum Open {
 /// Reads `<Preset>`: its attributes, its `<param>` children and, at version
 /// `5.0`, the `<resource>` children of its first `<resources>`. Other
 /// elements are skipped. The root's name is not checked, as Krita does not
-/// check it. The prolog is read as `QDomDocument::setContent` reads it, so
-/// a leading BOM or text before the root fails.
+/// check it. What comes before and after the root is read as
+/// `QDomDocument::setContent` reads it, so a leading BOM or text on either
+/// side of the root fails.
 fn parse_preset(xml: &str, version: KppVersion) -> Result<Parts, KritaError> {
     let xml =
         qt_input_after_prolog(xml).ok_or_else(|| malformed("preset XML fails before its root"))?;
@@ -251,9 +252,6 @@ fn parse_preset(xml: &str, version: KppVersion) -> Result<Parts, KritaError> {
                 if open.is_some() {
                     // Text of a nested element counts toward the open one's.
                 } else if depth == 0 {
-                    if root.is_some() {
-                        return Err(malformed("preset XML has two roots"));
-                    }
                     root = Some(attributes(e, WHAT)?);
                 } else if depth == 1 && element == b"param" {
                     param_count += 1;
@@ -326,6 +324,12 @@ fn parse_preset(xml: &str, version: KppVersion) -> Result<Parts, KritaError> {
                     md5: attrs.remove("md5sum").filter(|md5| !md5.is_empty()),
                 }),
             }
+        }
+        if depth == 0 && root.is_some() {
+            if !qt_reads_after_root(&xml[reader.buffer_position() as usize..]) {
+                return Err(malformed("preset XML fails after its root"));
+            }
+            break;
         }
     }
     if depth > 0 {
