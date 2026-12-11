@@ -241,11 +241,30 @@ fn qdom_text<'b>(bytes: &'b [u8], what: &str) -> Result<&'b str, KritaError> {
     })
 }
 
-fn after_root(text: &str, root_end: u64, what: &str) -> Result<(), KritaError> {
-    match qt_reads_after_root(&text[root_end as usize..]) {
+/// A member that declares another encoding is not checked, because brushkit
+/// does not decode it as Qt does (#377).
+fn after_root(bytes: &[u8], text: &str, root_end: u64, what: &str) -> Result<(), KritaError> {
+    if declares_other_encoding(text) {
+        return Ok(());
+    }
+    let rest = &text[root_end as usize..];
+    let start = rest.as_ptr() as usize - bytes.as_ptr() as usize;
+    let rest: String = rest
+        .char_indices()
+        .filter(|&(i, c)| !(c == '\u{feff}' && qt_drops_feff_at(start + i)))
+        .map(|(_, c)| c)
+        .collect();
+    match qt_reads_after_root(&rest) {
         true => Ok(()),
         false => Err(malformed(format!("{what} fails after its root"))),
     }
+}
+
+/// Qt reads a member from its device 1,024 bytes at a time and drops a
+/// U+FEFF that is the first character it decodes from a later block.
+fn qt_drops_feff_at(offset: usize) -> bool {
+    let end = offset + 2;
+    end >= 1024 && end % 1024 <= 2
 }
 
 fn declares_other_encoding(text: &str) -> bool {
@@ -332,7 +351,7 @@ fn parse_manifest(bytes: &[u8]) -> Result<Vec<BundleResource>, KritaError> {
             }
         }
         if depth == 0 && root {
-            after_root(text, reader.buffer_position(), MANIFEST)?;
+            after_root(bytes, text, reader.buffer_position(), MANIFEST)?;
             break;
         }
     }
@@ -423,7 +442,7 @@ fn parse_meta(bytes: &[u8]) -> Result<BundleMeta, KritaError> {
             }
         }
         if depth == 0 && root {
-            after_root(text, reader.buffer_position(), META)?;
+            after_root(bytes, text, reader.buffer_position(), META)?;
             break;
         }
     }

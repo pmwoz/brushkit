@@ -407,7 +407,7 @@ fn content_after_a_manifest_or_meta_root_fails_as_qdom_fails_it() {
         ]))
         .map(|_| ())
     };
-    let latin1 = |text: &str| text.replacen("UTF-8", "ISO-8859-1", 1);
+    let declare = |text: &str, encoding: &str| text.replacen("UTF-8", encoding, 1);
     for (root, close, empty) in [
         (full_manifest.as_str(), MANIFEST_CLOSE, empty_manifest),
         (empty_manifest, MANIFEST_CLOSE, empty_manifest),
@@ -468,14 +468,33 @@ fn content_after_a_manifest_or_meta_root_fails_as_qdom_fails_it() {
         ] {
             assert_eq!(with(format!("{root}{after}")), Ok(()), "{root:?} {after:?}");
         }
+        // Qt reads a member from a file 1,024 bytes at a time and drops a
+        // U+FEFF that is the first character it decodes from a later block.
+        for (offset, reads) in [
+            (1021, false),
+            (1022, true),
+            (1023, true),
+            (1024, true),
+            (1025, false),
+            (2046, true),
+            (2048, true),
+            (2049, false),
+        ] {
+            let text = format!("{root:<offset$}\u{feff}<?pi?>");
+            assert_eq!(with(text).is_ok(), reads, "{root:?} {offset}");
+        }
+        let text = format!("{root:<1024}\u{feff}\u{feff}");
+        assert!(matches!(with(text), Err(KritaError::Malformed(_))));
         if root.starts_with("<?xml") {
-            // Qt decodes a Latin-1 member's U+FFFE as three Latin-1
-            // characters, not as the end of its input.
-            assert!(matches!(
-                with(format!("{}\u{fffe}", latin1(root))),
-                Err(KritaError::Malformed(_))
-            ));
-            assert_eq!(with(format!("{}<!-- c -->", latin1(root))), Ok(()));
+            // A member that declares another encoding is not checked after
+            // its root (#377). Qt reads these three.
+            for text in [
+                format!("{}\u{fffe}", declare(root, "UTF8")),
+                format!("{}<?\u{b2}?>", declare(root, "ISO-8859-1")),
+                format!("{}<!-- c -->", declare(root, "ISO-8859-1")),
+            ] {
+                assert_eq!(with(text), Ok(()));
+            }
         }
     }
 }

@@ -121,7 +121,7 @@ const WHAT: &str = "brush_definition";
 /// document type's internal subset or expand the entities they declare: a
 /// reference it reads to a declared general entity fails.
 pub(super) fn read_brush(text: &str) -> Result<Option<BrushDefinition>, KritaError> {
-    let mut s = Scan::new(qt_input(text));
+    let mut s = Scan::new(text);
     if !(s.prolog() && s.eat("<")) {
         return Ok(None);
     }
@@ -129,7 +129,7 @@ pub(super) fn read_brush(text: &str) -> Result<Option<BrushDefinition>, KritaErr
 }
 
 pub(super) fn qt_input_after_prolog(text: &str) -> Option<(&str, Declared<'_>)> {
-    let mut s = Scan::new(qt_input(text));
+    let mut s = Scan::new(text);
     s.prolog().then_some((
         s.rest,
         Declared {
@@ -187,7 +187,7 @@ struct Scan<'a> {
 impl<'a> Scan<'a> {
     fn new(text: &'a str) -> Self {
         Scan {
-            rest: text,
+            rest: qt_input(text),
             declared_entities: BTreeSet::new(),
             internal_parameter_entities: BTreeSet::new(),
             references_internal_parameter_entity: false,
