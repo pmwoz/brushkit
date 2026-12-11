@@ -1409,10 +1409,11 @@ pub(super) mod tests {
     fn a_compressed_text_that_breaks_past_the_shared_inflate_limit_fails() {
         // Qt 5.15.7's QImageReader::text read version 5.0 and preset First
         // from all five files.
-        let broken = |key: &[u8], len: usize| {
-            let stream = zlib(&vec![b'a'; len]);
+        let broken_text = |key: &[u8], text: &[u8]| {
+            let stream = zlib(text);
             [key, b"\0\0", &stream[..stream.len() - 4]].concat()
         };
+        let broken = |key: &[u8], len: usize| broken_text(key, &vec![b'a'; len]);
         let read = |compressed: &[Vec<u8>]| {
             let mut chunks: Vec<(&[u8; 4], &[u8])> = vec![
                 (b"IHDR", &[0, 0, 0, 1, 0, 0, 0, 1, 8, 0, 0, 0, 0]),
@@ -1440,6 +1441,17 @@ pub(super) mod tests {
         for past_what_is_left in [
             read(&[used_up.clone(), broken(b"preset", 16)]),
             read(&[used_up.clone(), broken(b"version", 16)]),
+            read(&[
+                used_up.clone(),
+                broken_text(b"version", b"2.2\0aaaaaaaaaaaa"),
+            ]),
+            read(&[
+                used_up.clone(),
+                broken_text(
+                    b"preset",
+                    b"<Preset name=\"Second\" paintopid=\"paintbrush\"/>\0aaaa",
+                ),
+            ]),
         ] {
             assert!(matches!(past_what_is_left, Err(KritaError::Malformed(_))));
         }
