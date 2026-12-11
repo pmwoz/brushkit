@@ -17,9 +17,8 @@ pub(super) fn name(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }
 
-/// An element's attributes by qualified name, their values unescaped with
-/// `entity` giving the text of each entity reference. A repeated attribute
-/// fails, and so does a reference `entity` gives no text for.
+/// An element's attributes by qualified name, their values unescaped. A
+/// repeated attribute fails.
 pub(super) fn attributes(
     element: &BytesStart,
     what: &str,

@@ -127,8 +127,6 @@ pub(super) fn read_brush(text: &str) -> Result<Option<BrushDefinition>, KritaErr
     s.brush()
 }
 
-/// The input QDom reads after the prolog, and the general entities its
-/// document type declares, or `None` when QDom fails in the prolog.
 pub(super) fn qt_input_after_prolog(text: &str) -> Option<(&str, Declared<'_>)> {
     let mut s = Scan::new(text);
     s.prolog().then_some((s.rest, s.declared))
@@ -143,10 +141,9 @@ pub(super) struct Declared<'a> {
     any: bool,
 }
 
-/// The text QDom reads for `&name;` in an attribute value: a predefined
-/// entity's, or empty text for an entity the document type does not
-/// declare. `None` for a name QDom fails on and for a declared entity, which
-/// this reader does not expand.
+/// The text QDom reads for `&name;`: a predefined entity's, or empty text
+/// for an entity the document type does not declare. `None` for a name QDom
+/// fails on and for a declared entity.
 pub(super) fn qt_entity(name: &str, declared: &Declared) -> Option<&'static str> {
     if name.is_empty() || name_len(name) < name.len() {
         return None;

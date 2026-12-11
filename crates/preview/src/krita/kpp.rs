@@ -222,9 +222,7 @@ enum Open {
 /// `5.0`, the `<resource>` children of its first `<resources>`. Other
 /// elements are skipped. The root's name is not checked, as Krita does not
 /// check it. The prolog is read as `QDomDocument::setContent` reads it, so
-/// a leading BOM or text before the root fails. In an attribute value, a
-/// reference to an entity the document type does not declare reads as empty
-/// text, as QDom reads it, and one to a declared entity fails.
+/// a leading BOM or text before the root fails.
 fn parse_preset(xml: &str, version: KppVersion) -> Result<Parts, KritaError> {
     let (xml, declared) =
         qt_input_after_prolog(xml).ok_or_else(|| malformed("preset XML fails before its root"))?;
@@ -1118,11 +1116,8 @@ pub(super) mod tests {
     }
 
     /// Each value read is what Qt 5.15.7's `QDomDocument::setContent` reads
-    /// from the same preset once `QImageReader::text` returns it. Qt fails
-    /// each text of the first list and reads the others. In those of the
-    /// second list and the last two, the document type or a parameter entity
-    /// it references declares `e`, or may declare it, and this reader expands
-    /// neither.
+    /// from the same preset once `QImageReader::text` returns it, or its
+    /// failure.
     #[test]
     fn an_entity_in_a_preset_attribute_reads_as_qdom_reads_it() {
         let read = |text: &str| {
@@ -1213,6 +1208,22 @@ pub(super) mod tests {
                 "{text:?}"
             );
         }
+    }
+
+    /// Qt 5.15.7 reads each of these presets. It expands `e` where the
+    /// document type or a parameter entity it references declares it, as in
+    /// all but the last. This reader expands neither, so a reference that a
+    /// declaration may cover fails.
+    #[test]
+    fn an_entity_the_document_type_may_declare_fails_where_qdom_reads_it() {
+        let read = |text: &str| {
+            let chunk = [b"preset\0\x01\0\0\0".as_slice(), &zlib(text.as_bytes())].concat();
+            parse_kpp(&png(&[
+                (b"IHDR", &[0, 0, 0, 1, 0, 0, 0, 1, 8, 0, 0, 0, 0]),
+                (b"tEXt", b"version\x005.0"),
+                (b"iTXt", &chunk),
+            ]))
+        };
         const DECLARES: &str = r#"<!DOCTYPE Preset [<!ENTITY e "EE">]>"#;
         for preset in [
             r#"<Preset name="&e;" paintopid="paintbrush"/>"#,
