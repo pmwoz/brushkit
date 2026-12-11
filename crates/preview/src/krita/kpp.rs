@@ -1083,7 +1083,8 @@ pub(super) mod tests {
             parse_kpp(&bytes)
         };
         let first = preset(b"preset", "First");
-        let dropped: [(&[u8; 4], Vec<u8>, bool); 12] = [
+        let keyword = |len: usize| [&vec![b'a'; len - 8][..], b"\n\npreset"].concat();
+        let dropped: [(&[u8; 4], Vec<u8>, bool); 13] = [
             (b"tEXt", preset(b"preset", "Late"), true),
             (b"zTXt", ztxt(b"preset", 0, &late), true),
             (b"tEXt", b"preset\n\nx\0v".to_vec(), true),
@@ -1093,6 +1094,7 @@ pub(super) mod tests {
             (b"zTXt", ztxt(b"preset", 0, b""), false),
             (b"zTXt", ztxt(b"preset", 1, &late), false),
             (b"zTXt", ztxt(b"preset\n\nx", 0, corrupt), false),
+            (b"zTXt", ztxt(&keyword(80), 0, &late), false),
             (b"iTXt", [b"preset\0\x01\0\0\0", corrupt].concat(), false),
             (b"iTXt", [b"preset\0\x02\0\0\0", &late[..]].concat(), false),
             (b"iTXt", b"preset\0\x01".to_vec(), false),
@@ -1107,8 +1109,21 @@ pub(super) mod tests {
             );
         }
         let trailing = [&late[..], b"junk"].concat();
-        let kept = read(&first, (b"zTXt", &ztxt(b"preset", 0, &trailing)), false);
-        assert_eq!(kept.unwrap().name, "Late");
+        for kept in [
+            read(&first, (b"zTXt", &ztxt(b"preset", 0, &trailing)), false),
+            read(&first, (b"zTXt", &ztxt(&keyword(79), 0, &late)), false),
+        ] {
+            assert_eq!(kept.unwrap().name, "Late");
+        }
+        let no_nul: [&[u8]; 3] = [
+            b"preset",
+            b"x\n\npreset",
+            br#"preset:<Preset name="Late" paintopid="paintbrush"/>"#,
+        ];
+        for keyword in no_nul {
+            let read = read(&first, (b"tEXt", keyword), false);
+            assert!(matches!(read, Err(KritaError::Malformed(_))), "{read:?}");
+        }
         let no_preset = [
             read(b"x\0", (b"tEXt", &preset(b"preset", "Late")), true),
             read(b"x\0", (b"zTXt", &ztxt(b"preset", 0, corrupt)), false),

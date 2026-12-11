@@ -431,6 +431,24 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn a_text_with_no_nul_is_a_keyword_with_an_empty_text() {
+        // Qt 5.15.7's QImageReader::text returned the expected texts for
+        // these keywords after an earlier preset.
+        let cases: [(&[u8], &str); 3] = [
+            (b"preset", ""),
+            (b"x\n\npreset", ""),
+            (
+                br#"preset:<Preset name="Late" paintopid="paintbrush"/>"#,
+                r#"Preset name="Late" paintopid="paintbrush"/>:"#,
+            ),
+        ];
+        for (keyword, expected) in cases {
+            let png = png(&[(b"tEXt", b"preset\0earlier"), (b"tEXt", keyword)]);
+            assert_eq!(read(&png, "preset").unwrap().unwrap(), expected);
+        }
+    }
+
+    #[test]
     fn chunks_after_iend_are_not_read() {
         let mut bytes = png(&[]);
         bytes.extend_from_slice(&png(&[(b"tEXt", b"k\0v")])[8..]);
