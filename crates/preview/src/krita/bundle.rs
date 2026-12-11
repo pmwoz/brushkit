@@ -1,5 +1,6 @@
 //! Krita resource bundles, `.bundle`: a zip with a manifest of its resources.
 
+use super::brush::qt_reads_after_root;
 use super::kpp::{self, KppPreset, Resource};
 use super::mypaint::{self, MyPaintPreset};
 use super::xml::{self, attributes, Text};
@@ -240,6 +241,33 @@ fn qdom_text<'b>(bytes: &'b [u8], what: &str) -> Result<&'b str, KritaError> {
     })
 }
 
+/// A member that declares another encoding is not checked, because brushkit
+/// does not decode it as Qt does (#377).
+fn after_root(bytes: &[u8], text: &str, root_end: u64, what: &str) -> Result<(), KritaError> {
+    if declares_other_encoding(text) {
+        return Ok(());
+    }
+    let rest = &text[root_end as usize..];
+    let start = rest.as_ptr() as usize - bytes.as_ptr() as usize;
+    let rest: String = rest
+        .char_indices()
+        .filter(|&(i, c)| !(c == '\u{feff}' && qt_drops_feff_at(bytes, start + i)))
+        .map(|(_, c)| c)
+        .collect();
+    match qt_reads_after_root(&rest) {
+        true => Ok(()),
+        false => Err(malformed(format!("{what} fails after its root"))),
+    }
+}
+
+/// Qt reads a member from its device 1,024 bytes at a time. Until it has
+/// decoded a character outside ASCII, a byte order mark included, it drops a
+/// U+FEFF that is the first character it decodes from a later block.
+fn qt_drops_feff_at(bytes: &[u8], offset: usize) -> bool {
+    let end = offset + 2;
+    end >= 1024 && end % 1024 <= 2 && bytes[..offset].is_ascii()
+}
+
 fn declares_other_encoding(text: &str) -> bool {
     let Ok(Event::Decl(decl)) = Reader::from_str(text).read_event() else {
         return false;
@@ -252,7 +280,8 @@ fn declares_other_encoding(text: &str) -> bool {
 /// `manifest` in the OpenDocument manifest namespace, and each `file-entry`
 /// child in that namespace is an entry, its attributes in that namespace too.
 fn parse_manifest(bytes: &[u8]) -> Result<Vec<BundleResource>, KritaError> {
-    let mut reader = NsReader::from_str(qdom_text(bytes, MANIFEST)?);
+    let text = qdom_text(bytes, MANIFEST)?;
+    let mut reader = NsReader::from_str(text);
     let mut entries: Vec<BundleResource> = Vec::new();
     let mut index = HashMap::new();
     let mut depth = 0usize;
@@ -275,7 +304,6 @@ fn parse_manifest(bytes: &[u8]) -> Result<Vec<BundleResource>, KritaError> {
             Event::Start(e) | Event::Empty(e) => {
                 let local = e.local_name();
                 match depth {
-                    0 if root => return Err(malformed(format!("{MANIFEST} has two roots"))),
                     0 if local.as_ref() == b"manifest" && in_manifest => root = true,
                     0 => return Err(malformed(format!("{MANIFEST} root is not a manifest"))),
                     1 if local.as_ref() == b"file-entry" && in_manifest => {
@@ -323,6 +351,10 @@ fn parse_manifest(bytes: &[u8]) -> Result<Vec<BundleResource>, KritaError> {
                 }
             }
         }
+        if depth == 0 && root {
+            after_root(bytes, text, reader.buffer_position(), MANIFEST)?;
+            break;
+        }
     }
     if depth > 0 || !root {
         return Err(malformed(format!("{MANIFEST} is not a complete document")));
@@ -368,7 +400,8 @@ fn file_entry(
 /// Reads `meta.xml` as Krita does, by qualified tag names: Krita bundles
 /// before 5 declare no namespaces.
 fn parse_meta(bytes: &[u8]) -> Result<BundleMeta, KritaError> {
-    let mut reader = Reader::from_str(qdom_text(bytes, META)?);
+    let text = qdom_text(bytes, META)?;
+    let mut reader = Reader::from_str(text);
     let mut meta = BundleMeta::default();
     let mut depth = 0usize;
     let mut root = false;
@@ -381,7 +414,6 @@ fn parse_meta(bytes: &[u8]) -> Result<BundleMeta, KritaError> {
         match &event {
             Event::Start(e) | Event::Empty(e) => {
                 match depth {
-                    0 if root => return Err(malformed(format!("{META} has two roots"))),
                     0 if e.name().as_ref() == b"meta:meta" => root = true,
                     0 => return Err(malformed(format!("{META} root is not meta:meta"))),
                     1 if e.name().as_ref() == b"meta:meta-userdefined" => {
@@ -409,6 +441,10 @@ fn parse_meta(bytes: &[u8]) -> Result<BundleMeta, KritaError> {
             if let Some((name, text)) = open.take() {
                 meta.elements.entry(name).or_insert_with(|| text.finish());
             }
+        }
+        if depth == 0 && root {
+            after_root(bytes, text, reader.buffer_position(), META)?;
+            break;
         }
     }
     if depth > 0 || !root {
