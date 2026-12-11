@@ -1353,7 +1353,8 @@ pub(super) mod tests {
         };
         let first = preset(b"preset", "First");
         let keyword = |len: usize| [&vec![b'a'; len - 8][..], b"\n\npreset"].concat();
-        let dropped: [(&[u8; 4], Vec<u8>, bool); 13] = [
+        let itxt = |key: &[u8]| [key, b"\0\x01\0\0\0", &late[..]].concat();
+        let dropped: [(&[u8; 4], Vec<u8>, bool); 14] = [
             (b"tEXt", preset(b"preset", "Late"), true),
             (b"zTXt", ztxt(b"preset", 0, &late), true),
             (b"tEXt", b"preset\n\nx\0v".to_vec(), true),
@@ -1367,6 +1368,7 @@ pub(super) mod tests {
             (b"iTXt", [b"preset\0\x01\0\0\0", corrupt].concat(), false),
             (b"iTXt", [b"preset\0\x02\0\0\0", &late[..]].concat(), false),
             (b"iTXt", b"preset\0\x01".to_vec(), false),
+            (b"iTXt", itxt(&keyword(80)), false),
         ];
         for (kind, last, bad_crc) in dropped {
             let preset = read(&first, (kind, &last), bad_crc).unwrap();
@@ -1381,6 +1383,7 @@ pub(super) mod tests {
         for kept in [
             read(&first, (b"zTXt", &ztxt(b"preset", 0, &trailing)), false),
             read(&first, (b"zTXt", &ztxt(&keyword(79), 0, &late)), false),
+            read(&first, (b"iTXt", &itxt(&keyword(79))), false),
         ] {
             assert_eq!(kept.unwrap().name, "Late");
         }
