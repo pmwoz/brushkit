@@ -1033,6 +1033,77 @@ pub(super) mod tests {
         }
     }
 
+    /// Qt 5.15.7's `QDomDocument::setContent` fails each text of the first
+    /// list after either root and reads the others, once `QImageReader::text`
+    /// returns them.
+    #[test]
+    fn content_after_the_root_fails_as_qdom_fails_it() {
+        let read = |text: &str| {
+            let chunk = [b"preset\0\x01\0\0\0".as_slice(), &zlib(text.as_bytes())].concat();
+            parse_kpp(&png(&[
+                (b"IHDR", &[0, 0, 0, 1, 0, 0, 0, 1, 8, 0, 0, 0, 0]),
+                (b"tEXt", b"version\x005.0"),
+                (b"iTXt", &chunk),
+            ]))
+        };
+        for root in [
+            r#"<Preset name="P" paintopid="paintbrush"/>"#,
+            r#"<Preset name="P" paintopid="paintbrush"><param name="a">v</param></Preset>"#,
+        ] {
+            for after in [
+                "x",
+                " x",
+                "<!-- c -->x",
+                "<!-- a--b -->",
+                "<!-- c",
+                "<?xml version=\"1.0\"?>",
+                "<?XML x?>",
+                "<?pi x",
+                "&#120;",
+                "&#32;",
+                "&amp;",
+                "<![CDATA[x]]>",
+                "<![CDATA[]]>",
+                "<!DOCTYPE Preset>",
+                "<!x>",
+                "</Preset>",
+                "<",
+                ">",
+                "\u{200b}",
+                "\u{a0}x",
+                r#"<Preset name="Q" paintopid="paintbrush"/>"#,
+                "x\u{fffe}",
+                "x\u{fffe}<broken",
+                "x<broken",
+            ] {
+                assert!(
+                    matches!(
+                        read(&format!("{root}{after}")),
+                        Err(KritaError::Malformed(_))
+                    ),
+                    "{after:?}"
+                );
+            }
+            for after in [
+                " ",
+                "<!-- c -->",
+                "<!-- c --> <!-- d -->",
+                "<?pi x?>",
+                "<?pi?>",
+                r#"<?xml-stylesheet href="a"?>"#,
+                "\u{a0}",
+                "\u{fffe}x",
+                "<!-- c -->\u{fffe}x",
+            ] {
+                assert_eq!(
+                    read(&format!("{root}{after}")).unwrap().name,
+                    "P",
+                    "{after:?}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn a_preset_ends_at_its_first_u_fffe_or_u_ffff_as_qdom_reads_it() {
         let read = |text: &str| {
