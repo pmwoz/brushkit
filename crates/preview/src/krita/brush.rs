@@ -158,8 +158,6 @@ pub(super) fn qt_entity(name: &str, declared: &Declared) -> Option<&'static str>
     }
 }
 
-/// Whether QDom reads `text` after the root. Qt's cut at U+FFFE or U+FFFF
-/// is already made: it depends on the encoding the whole text declares.
 pub(super) fn qt_reads_after_root(text: &str) -> bool {
     let mut s = Scan::new(text);
     loop {

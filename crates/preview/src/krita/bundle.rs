@@ -241,7 +241,6 @@ fn qdom_text<'b>(bytes: &'b [u8], what: &str) -> Result<&'b str, KritaError> {
     })
 }
 
-/// Krita fails the bundle when QDom fails on what follows the root.
 fn after_root(text: &str, root_end: u64, what: &str) -> Result<(), KritaError> {
     match qt_reads_after_root(&text[root_end as usize..]) {
         true => Ok(()),
