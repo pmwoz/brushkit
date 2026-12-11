@@ -131,6 +131,13 @@ impl Resource {
 /// simplified, each run of whitespace in the PNG text one space before the XML
 /// parses. A character reference such as `&#9;` is not simplified, nor are the
 /// bytes a `bytearray` param decodes to.
+///
+/// Krita skips a compressed text that does not decode and keeps an earlier
+/// one. Here the decode checks of one file share one limit of
+/// [`MAX_PRESET_XML_BYTES`] inflated bytes. A later compressed `preset` or
+/// `version` text whose fault lies past what is left of that limit counts as
+/// decoding, so it fails with [`KritaError::TooLarge`] or
+/// [`KritaError::Malformed`] where Krita reads the earlier text.
 pub fn parse_kpp(bytes: &[u8]) -> Result<KppPreset, KritaError> {
     if bytes.len() > MAX_PRESET_FILE_BYTES {
         return Err(too_large(".kpp file", bytes.len(), MAX_PRESET_FILE_BYTES));
@@ -1108,6 +1115,46 @@ pub(super) mod tests {
         ];
         for read in no_preset {
             assert!(matches!(read, Err(KritaError::Malformed(_))));
+        }
+    }
+
+    #[test]
+    fn a_compressed_text_that_breaks_past_the_shared_inflate_limit_fails() {
+        // Qt 5.15.7's QImageReader::text read version 5.0 and preset First
+        // from all five files.
+        let broken = |key: &[u8], len: usize| {
+            let stream = zlib(&vec![b'a'; len]);
+            [key, b"\0\0", &stream[..stream.len() - 4]].concat()
+        };
+        let read = |compressed: &[Vec<u8>]| {
+            let mut chunks: Vec<(&[u8; 4], &[u8])> = vec![
+                (b"IHDR", &[0, 0, 0, 1, 0, 0, 0, 1, 8, 0, 0, 0, 0]),
+                (b"tEXt", b"version\x005.0"),
+                (
+                    b"tEXt",
+                    b"preset\0<Preset name=\"First\" paintopid=\"paintbrush\"/>",
+                ),
+            ];
+            chunks.extend(compressed.iter().map(|c| (b"zTXt", c.as_slice())));
+            let idat = zlib(&[0, 0]);
+            chunks.push((b"IDAT", &idat));
+            parse_kpp(&png(&chunks))
+        };
+        let limit = MAX_PRESET_XML_BYTES;
+        let used_up = broken(b"preset", limit - 8);
+        for skipped in [
+            read(&[broken(b"preset", limit)]),
+            read(&[used_up.clone(), broken(b"preset", 8)]),
+        ] {
+            assert_eq!(skipped.unwrap().name, "First");
+        }
+        let past_the_limit = read(&[broken(b"preset", limit + 1)]);
+        assert!(matches!(past_the_limit, Err(KritaError::TooLarge { .. })));
+        for past_what_is_left in [
+            read(&[used_up.clone(), broken(b"preset", 16)]),
+            read(&[used_up.clone(), broken(b"version", 16)]),
+        ] {
+            assert!(matches!(past_what_is_left, Err(KritaError::Malformed(_))));
         }
     }
 
