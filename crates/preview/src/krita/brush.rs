@@ -118,8 +118,7 @@ const WHAT: &str = "brush_definition";
 /// `<Brush>` reads up to the first error, and `None` means Krita finds no
 /// brush. This does not check the grammar of the declarations inside a
 /// document type's internal subset or expand the entities they declare: a
-/// reference it reads to a general entity the subset declares, or may declare
-/// through a parameter entity, fails.
+/// reference it reads to a declared general entity fails.
 pub(super) fn read_brush(text: &str) -> Result<Option<BrushDefinition>, KritaError> {
     let mut s = Scan::new(text);
     if !(s.prolog() && s.eat("<")) {
@@ -136,27 +135,9 @@ pub(super) fn qt_input_after_prolog(text: &str) -> Option<(&str, Declared<'_>)> 
 #[derive(Default)]
 pub(super) struct Declared<'a> {
     names: BTreeSet<&'a str>,
+    /// A referenced internal parameter entity may declare any name.
+    /// `read_brush` does not count it.
     may_declare_any_name: bool,
-}
-
-impl<'a> Declared<'a> {
-    fn declare_from(&mut self, value: &'a str) {
-        let holds_reference = value.contains(['&', '%']);
-        if holds_reference {
-            self.may_declare_any_name = true;
-            return;
-        }
-        for (_, rest) in value
-            .match_indices("<!ENTITY")
-            .map(|(i, m)| value.split_at(i + m.len()))
-        {
-            let rest = rest.trim_start_matches([' ', '\t', '\r', '\n']);
-            let name = &rest[..name_len(rest)];
-            if !name.is_empty() {
-                self.names.insert(name);
-            }
-        }
-    }
 }
 
 /// The text QDom reads for `&name;`: a predefined entity's, or empty text
@@ -195,7 +176,7 @@ pub(super) fn qt_reads_after_root(text: &str) -> bool {
 struct Scan<'a> {
     rest: &'a str,
     declared: Declared<'a>,
-    parameter_entities: BTreeMap<&'a str, Option<&'a str>>,
+    internal_parameter_entities: BTreeSet<&'a str>,
 }
 
 impl<'a> Scan<'a> {
@@ -207,7 +188,7 @@ impl<'a> Scan<'a> {
                 .next()
                 .unwrap_or_default(),
             declared: Declared::default(),
-            parameter_entities: BTreeMap::new(),
+            internal_parameter_entities: BTreeSet::new(),
         }
     }
 
@@ -299,10 +280,10 @@ impl<'a> Scan<'a> {
         Ok((end == text.len()).then_some(read))
     }
 
-    /// A checked value with its references read as QDom reads them. An entity
-    /// the internal subset cannot declare is empty text. A character reference
-    /// past U+FFFF is the two UTF-16 code units Qt computes, which past
-    /// U+10FFFF are no valid pair. A lone surrogate becomes U+FFFD here.
+    /// A checked value with its references read as QDom reads them. An
+    /// unknown entity is empty text. A character reference past U+FFFF is the
+    /// two UTF-16 code units Qt computes, which past U+10FFFF are no valid
+    /// pair. A lone surrogate becomes U+FFFD here.
     fn expanded(&self, value: &str) -> Result<String, KritaError> {
         let mut parts = value.split('&');
         let mut units: Vec<u16> = parts.next().unwrap_or_default().encode_utf16().collect();
@@ -314,13 +295,14 @@ impl<'a> Scan<'a> {
                     ((code & 0x3ff) + 0xdc00) as u16,
                 ]),
                 Some(code) => units.push(code as u16),
-                None => match qt_entity(reference, &self.declared) {
+                None => match resolve_predefined_entity(reference) {
                     Some(text) => units.extend(text.encode_utf16()),
-                    None => {
+                    None if self.declared.names.contains(reference) => {
                         return Err(malformed(format!(
-                            "{WHAT} uses &{reference};, which its internal subset may declare"
+                            "{WHAT} uses &{reference};, which its document type declares"
                         )))
                     }
+                    None => {}
                 },
             }
             units.extend(rest.encode_utf16());
@@ -407,9 +389,8 @@ impl<'a> Scan<'a> {
             } else if self.eat("%") {
                 match self.name() {
                     Some(name) if self.eat(";") => {
-                        if let Some(Some(value)) = self.parameter_entities.get(name) {
-                            self.declared.declare_from(value);
-                        }
+                        self.declared.may_declare_any_name |=
+                            self.internal_parameter_entities.contains(name);
                         true
                     }
                     _ => false,
@@ -426,14 +407,10 @@ impl<'a> Scan<'a> {
                 let (name, rest) = rest.split_at(name_len(rest));
                 if !name.is_empty() && !parameter {
                     self.declared.names.insert(name);
-                } else if !name.is_empty() {
-                    let rest = rest.trim_start_matches(space);
-                    let value = ['"', '\'']
-                        .into_iter()
-                        .find(|&q| rest.starts_with(q))
-                        .and_then(|q| rest[1..].split_once(q))
-                        .map(|(value, _)| value);
-                    self.parameter_entities.entry(name).or_insert(value);
+                } else if !name.is_empty()
+                    && rest.trim_start_matches(space).starts_with(['"', '\''])
+                {
+                    self.internal_parameter_entities.insert(name);
                 }
                 self.markup_declaration(false)
             } else if self.eat("<!ELEMENT") || self.eat("<!NOTATION") {
@@ -640,9 +617,8 @@ fn char_reference(reference: &str) -> Option<u32> {
 /// attributes and a `<MaskGenerator>` whose start tag completed. A repeated
 /// attribute keeps its last value and an unknown entity reads as empty text.
 /// A text in which Krita finds no brush is [`KritaError::Malformed`], and so
-/// is one whose start tags or character data refer to an entity its internal
-/// subset declares, or may declare through a parameter entity, before QDom's
-/// first error. A `text` over
+/// is one whose start tags or character data refer to an entity its document
+/// type declares before QDom's first error. A `text` over
 /// [`MAX_PRESET_XML_BYTES`] is [`KritaError::TooLarge`].
 pub fn parse_brush_definition(text: &str) -> Result<BrushDefinition, KritaError> {
     if text.len() > MAX_PRESET_XML_BYTES {
