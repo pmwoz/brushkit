@@ -251,7 +251,7 @@ fn after_root(bytes: &[u8], text: &str, root_end: u64, what: &str) -> Result<(),
     let start = rest.as_ptr() as usize - bytes.as_ptr() as usize;
     let rest: String = rest
         .char_indices()
-        .filter(|&(i, c)| !(c == '\u{feff}' && qt_drops_feff_at(start + i)))
+        .filter(|&(i, c)| !(c == '\u{feff}' && qt_drops_feff_at(bytes, start + i)))
         .map(|(_, c)| c)
         .collect();
     match qt_reads_after_root(&rest) {
@@ -260,11 +260,12 @@ fn after_root(bytes: &[u8], text: &str, root_end: u64, what: &str) -> Result<(),
     }
 }
 
-/// Qt reads a member from its device 1,024 bytes at a time and drops a
-/// U+FEFF that is the first character it decodes from a later block.
-fn qt_drops_feff_at(offset: usize) -> bool {
+/// Qt reads a member from its device 1,024 bytes at a time. Unless the member
+/// starts with a byte order mark, Qt drops a U+FEFF that is the first
+/// character it decodes from a later block.
+fn qt_drops_feff_at(bytes: &[u8], offset: usize) -> bool {
     let end = offset + 2;
-    end >= 1024 && end % 1024 <= 2
+    !bytes.starts_with("\u{feff}".as_bytes()) && end >= 1024 && end % 1024 <= 2
 }
 
 fn declares_other_encoding(text: &str) -> bool {

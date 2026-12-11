@@ -481,8 +481,12 @@ fn content_after_a_manifest_or_meta_root_fails_as_qdom_fails_it() {
             let text = format!("{root:<offset$}\u{feff}<?pi?>");
             assert_eq!(with(text).is_ok(), reads, "{root:?} {offset}");
         }
-        let text = format!("{root:<1024}\u{feff}\u{feff}");
-        assert!(matches!(with(text), Err(KritaError::Malformed(_))));
+        for text in [
+            format!("{root:<1024}\u{feff}\u{feff}"),
+            format!("\u{feff}{root:<1021}\u{feff}<?pi?>"),
+        ] {
+            assert!(matches!(with(text), Err(KritaError::Malformed(_))));
+        }
         if root.starts_with("<?xml") {
             for text in [
                 format!("{}\u{fffe}", declare(root, "UTF8")),
