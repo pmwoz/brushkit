@@ -386,6 +386,30 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn a_text_ends_at_its_first_nul() {
+        // Qt 5.15.7's QImageReader::text returned the expected text for each
+        // chunk kind.
+        for (text, expected) in [(&b"x\0\xe2\x82"[..], "x"), (b"  x \0 y", "x"), (b"\0y", "")] {
+            let png = png(&[
+                (b"tEXt", &[b"text\0", text].concat()),
+                (b"zTXt", &[b"ztxt\0\0".as_slice(), &zlib(text)].concat()),
+                (b"iTXt", &[b"itxt\0\0\0\0\0".as_slice(), text].concat()),
+                (
+                    b"iTXt",
+                    &[b"izip\0\x01\0\0\0".as_slice(), &zlib(text)].concat(),
+                ),
+            ]);
+            for key in ["text", "ztxt", "itxt", "izip"] {
+                assert_eq!(
+                    read(&png, key).unwrap().unwrap(),
+                    expected,
+                    "{key} {text:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn the_last_chunk_of_a_key_wins() {
         let png = png(&[(b"tEXt", b"k\0first"), (b"tEXt", b"k\0last")]);
         assert_eq!(read(&png, "k").unwrap().unwrap(), "last");
