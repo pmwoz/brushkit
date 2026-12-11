@@ -129,10 +129,15 @@ pub(super) fn read_brush(text: &str) -> Result<Option<BrushDefinition>, KritaErr
 
 pub(super) fn qt_input_after_prolog(text: &str) -> Option<(&str, Declared<'_>)> {
     let mut s = Scan::new(text);
-    s.prolog().then_some((s.rest, s.declared))
+    s.prolog().then_some((
+        s.rest,
+        Declared {
+            names: s.declared_entities,
+            may_declare_any_name: s.references_internal_parameter_entity,
+        },
+    ))
 }
 
-#[derive(Default)]
 pub(super) struct Declared<'a> {
     names: BTreeSet<&'a str>,
     may_declare_any_name: bool,
@@ -173,8 +178,9 @@ pub(super) fn qt_reads_after_root(text: &str) -> bool {
 
 struct Scan<'a> {
     rest: &'a str,
-    declared: Declared<'a>,
+    declared_entities: BTreeSet<&'a str>,
     internal_parameter_entities: BTreeSet<&'a str>,
+    references_internal_parameter_entity: bool,
 }
 
 impl<'a> Scan<'a> {
@@ -185,8 +191,9 @@ impl<'a> Scan<'a> {
                 .split(['\u{fffe}', '\u{ffff}'])
                 .next()
                 .unwrap_or_default(),
-            declared: Declared::default(),
+            declared_entities: BTreeSet::new(),
             internal_parameter_entities: BTreeSet::new(),
+            references_internal_parameter_entity: false,
         }
     }
 
@@ -295,7 +302,7 @@ impl<'a> Scan<'a> {
                 Some(code) => units.push(code as u16),
                 None => match resolve_predefined_entity(reference) {
                     Some(text) => units.extend(text.encode_utf16()),
-                    None if self.declared.names.contains(reference) => {
+                    None if self.declared_entities.contains(reference) => {
                         return Err(malformed(format!(
                             "{WHAT} uses &{reference};, which its document type declares"
                         )))
@@ -387,7 +394,7 @@ impl<'a> Scan<'a> {
             } else if self.eat("%") {
                 match self.name() {
                     Some(name) if self.eat(";") => {
-                        self.declared.may_declare_any_name |=
+                        self.references_internal_parameter_entity |=
                             self.internal_parameter_entities.contains(name);
                         true
                     }
@@ -404,7 +411,7 @@ impl<'a> Scan<'a> {
                 };
                 let (name, rest) = rest.split_at(name_len(rest));
                 if !name.is_empty() && !parameter {
-                    self.declared.names.insert(name);
+                    self.declared_entities.insert(name);
                 } else if !name.is_empty()
                     && rest.trim_start_matches(space).starts_with(['"', '\''])
                 {
