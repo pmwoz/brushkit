@@ -73,10 +73,14 @@ fn empty_blocks_then_preset(block: fn(&mut Bits), bytes: usize) -> Vec<u8> {
     [&stored[..2], &blocks, &stored[2..]].concat()
 }
 
-fn spaced_preset(len: usize) -> Vec<u8> {
-    let blocks = (len - 6).div_ceil(5 + 0xFFFF);
+fn spaced_preset(stream_len: usize) -> Vec<u8> {
+    const ZLIB_HEADER_AND_ADLER32: usize = 2 + 4;
+    const STORED_BLOCK_HEADER: usize = 5;
+    const STORED_BLOCK_MAX: usize = 0xFFFF;
+    let blocks_len = stream_len - ZLIB_HEADER_AND_ADLER32;
+    let blocks = blocks_len.div_ceil(STORED_BLOCK_HEADER + STORED_BLOCK_MAX);
     let (open, close) = PRESET.split_at(PRESET.find("</").expect("a closing tag"));
-    let spaces = " ".repeat(len - 6 - 5 * blocks - PRESET.len());
+    let spaces = " ".repeat(blocks_len - STORED_BLOCK_HEADER * blocks - PRESET.len());
     zlib_stored(format!("{open}{spaces}{close}").as_bytes())
 }
 
