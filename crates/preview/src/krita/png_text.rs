@@ -216,7 +216,8 @@ impl<'a> TextChunk<'a> {
         }
     }
 
-    /// The chunk's text, at most `limit` bytes before decoding. `tEXt` and
+    /// The chunk's text up to its first NUL, as libpng hands it to Qt, from at
+    /// most `limit` bytes, the NUL and the bytes after it included. `tEXt` and
     /// `zTXt` are Latin-1 and `iTXt` is UTF-8 without a leading BOM, as Qt's
     /// `QString::fromUtf8` reads them: each byte where UTF-8 decoding fails
     /// becomes U+FFFD.
@@ -233,17 +234,15 @@ impl<'a> TextChunk<'a> {
             }
             Payload::Zlib(stream) => Cow::Owned(inflate(stream, what, limit)?),
         };
+        let bytes = split_nul(&bytes).map_or(&bytes[..], |(text, _)| text);
         let TextChunk::International(_) = self else {
-            return Ok(latin1(&bytes));
+            return Ok(latin1(bytes));
         };
-        let mut text = String::from_utf8(bytes.into_owned()).unwrap_or_else(|e| {
-            let mut text = String::with_capacity(e.as_bytes().len());
-            for chunk in e.as_bytes().utf8_chunks() {
-                text.push_str(chunk.valid());
-                text.extend(repeat_n(REPLACEMENT_CHARACTER, chunk.invalid().len()));
-            }
-            text
-        });
+        let mut text = String::with_capacity(bytes.len());
+        for chunk in bytes.utf8_chunks() {
+            text.push_str(chunk.valid());
+            text.extend(repeat_n(REPLACEMENT_CHARACTER, chunk.invalid().len()));
+        }
         if text.starts_with('\u{feff}') {
             text.remove(0);
         }
