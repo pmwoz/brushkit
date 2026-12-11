@@ -468,8 +468,6 @@ fn content_after_a_manifest_or_meta_root_fails_as_qdom_fails_it() {
         ] {
             assert_eq!(with(format!("{root}{after}")), Ok(()), "{root:?} {after:?}");
         }
-        // Qt reads a member from a file 1,024 bytes at a time and drops a
-        // U+FEFF that is the first character it decodes from a later block.
         for (offset, reads) in [
             (1021, false),
             (1022, true),
@@ -486,8 +484,6 @@ fn content_after_a_manifest_or_meta_root_fails_as_qdom_fails_it() {
         let text = format!("{root:<1024}\u{feff}\u{feff}");
         assert!(matches!(with(text), Err(KritaError::Malformed(_))));
         if root.starts_with("<?xml") {
-            // A member that declares another encoding is not checked after
-            // its root (#377). Qt reads these three.
             for text in [
                 format!("{}\u{fffe}", declare(root, "UTF8")),
                 format!("{}<?\u{b2}?>", declare(root, "ISO-8859-1")),
