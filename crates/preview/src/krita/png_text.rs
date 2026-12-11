@@ -216,10 +216,10 @@ impl<'a> TextChunk<'a> {
         }
     }
 
-    /// The chunk's text, at most `limit` bytes before decoding. `tEXt` and
-    /// `zTXt` are Latin-1 and `iTXt` is UTF-8 without a leading BOM, as Qt's
-    /// `QString::fromUtf8` reads them: each byte where UTF-8 decoding fails
-    /// becomes U+FFFD.
+    /// The chunk's text up to its first NUL, as libpng hands it to Qt.
+    /// `tEXt` and `zTXt` are Latin-1 and `iTXt` is UTF-8 without a leading
+    /// BOM, as Qt's `QString::fromUtf8` reads them: each byte where UTF-8
+    /// decoding fails becomes U+FFFD.
     fn read(self, what: &str, limit: usize) -> Result<String, KritaError> {
         let bytes = match self
             .payload()
@@ -233,10 +233,13 @@ impl<'a> TextChunk<'a> {
             }
             Payload::Zlib(stream) => Cow::Owned(inflate(stream, what, limit)?),
         };
+        let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
         let TextChunk::International(_) = self else {
-            return Ok(latin1(&bytes));
+            return Ok(latin1(&bytes[..end]));
         };
-        let mut text = String::from_utf8(bytes.into_owned()).unwrap_or_else(|e| {
+        let mut bytes = bytes.into_owned();
+        bytes.truncate(end);
+        let mut text = String::from_utf8(bytes).unwrap_or_else(|e| {
             let mut text = String::with_capacity(e.as_bytes().len());
             for chunk in e.as_bytes().utf8_chunks() {
                 text.push_str(chunk.valid());
@@ -383,6 +386,30 @@ pub(super) mod tests {
         let expected = "\u{fffd}\u{fffd}\u{fffd}|\u{fffd}\u{fffd}|\u{fffd}|\u{fffd}\u{fffd}";
         assert_eq!(read(&png, "p").unwrap().unwrap(), expected);
         assert_eq!(read(&png, "z").unwrap().unwrap(), expected);
+    }
+
+    #[test]
+    fn a_text_ends_at_its_first_nul() {
+        // Qt 5.15.7's QImageReader::text returned the expected text for each
+        // chunk kind.
+        for (text, expected) in [(&b"x\0\xe2\x82"[..], "x"), (b"  x \0 y", "x"), (b"\0y", "")] {
+            let png = png(&[
+                (b"tEXt", &[b"text\0", text].concat()),
+                (b"zTXt", &[b"ztxt\0\0".as_slice(), &zlib(text)].concat()),
+                (b"iTXt", &[b"itxt\0\0\0\0\0".as_slice(), text].concat()),
+                (
+                    b"iTXt",
+                    &[b"izip\0\x01\0\0\0".as_slice(), &zlib(text)].concat(),
+                ),
+            ]);
+            for key in ["text", "ztxt", "itxt", "izip"] {
+                assert_eq!(
+                    read(&png, key).unwrap().unwrap(),
+                    expected,
+                    "{key} {text:?}"
+                );
+            }
+        }
     }
 
     #[test]
