@@ -127,9 +127,26 @@ pub(super) fn read_brush(text: &str) -> Result<Option<BrushDefinition>, KritaErr
     s.brush()
 }
 
-pub(super) fn qt_input_after_prolog(text: &str) -> Option<&str> {
+/// The input QDom reads after the prolog, and the general entities its
+/// document type declares, or `None` when QDom fails in the prolog.
+pub(super) fn qt_input_after_prolog(text: &str) -> Option<(&str, BTreeSet<&str>)> {
     let mut s = Scan::new(text);
-    s.prolog().then_some(s.rest)
+    s.prolog().then_some((s.rest, s.declared_entities))
+}
+
+/// The text QDom reads for `&name;` in an attribute value: a predefined
+/// entity's, or empty text for an entity the document type does not
+/// declare. `None` for a name QDom fails on and for a declared entity, which
+/// this reader does not expand.
+pub(super) fn qt_entity(name: &str, declared: &BTreeSet<&str>) -> Option<&'static str> {
+    if name.is_empty() || name_len(name) < name.len() {
+        return None;
+    }
+    match resolve_predefined_entity(name) {
+        Some(text) => Some(text),
+        None if declared.contains(name) => None,
+        None => Some(""),
+    }
 }
 
 pub(super) fn qt_reads_after_root(text: &str) -> bool {
@@ -271,14 +288,13 @@ impl<'a> Scan<'a> {
                     ((code & 0x3ff) + 0xdc00) as u16,
                 ]),
                 Some(code) => units.push(code as u16),
-                None => match resolve_predefined_entity(reference) {
+                None => match qt_entity(reference, &self.declared_entities) {
                     Some(text) => units.extend(text.encode_utf16()),
-                    None if self.declared_entities.contains(reference) => {
+                    None => {
                         return Err(malformed(format!(
                             "{WHAT} uses &{reference};, which its document type declares"
                         )))
                     }
-                    None => {}
                 },
             }
             units.extend(rest.encode_utf16());

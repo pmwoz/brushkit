@@ -5,6 +5,7 @@ use super::mypaint::{self, MyPaintPreset};
 use super::xml::{self, attributes, Text};
 use super::{malformed, KritaError};
 use crate::procreate::{Zip, ZipReadError, MAX_ENTRY_BYTES};
+use quick_xml::escape::resolve_predefined_entity;
 use quick_xml::events::Event;
 use quick_xml::name::{Namespace, ResolveResult};
 use quick_xml::reader::NsReader;
@@ -371,7 +372,7 @@ fn parse_meta(bytes: &[u8]) -> Result<BundleMeta, KritaError> {
                     0 if e.name().as_ref() == b"meta:meta" => root = true,
                     0 => return Err(malformed(format!("{META} root is not meta:meta"))),
                     1 if e.name().as_ref() == b"meta:meta-userdefined" => {
-                        let mut attrs = attributes(e, META)?;
+                        let mut attrs = attributes(e, META, resolve_predefined_entity)?;
                         meta.user_defined.push((
                             attrs.remove("meta:name").unwrap_or_default(),
                             attrs.remove("meta:value").unwrap_or_default(),

@@ -1,7 +1,9 @@
 //! Krita presets, `.kpp`: a PNG whose image is the thumbnail and whose text
 //! chunks carry the preset.
 
-use super::brush::{qt_input_after_prolog, qt_reads_after_root, read_brush, BrushDefinition, Tip};
+use super::brush::{
+    qt_entity, qt_input_after_prolog, qt_reads_after_root, read_brush, BrushDefinition, Tip,
+};
 use super::xml::{self, attributes, Text};
 use super::{malformed, png_text, too_large, KritaError};
 use base64::alphabet::STANDARD;
@@ -220,10 +222,13 @@ enum Open {
 /// `5.0`, the `<resource>` children of its first `<resources>`. Other
 /// elements are skipped. The root's name is not checked, as Krita does not
 /// check it. The prolog is read as `QDomDocument::setContent` reads it, so
-/// a leading BOM or text before the root fails.
+/// a leading BOM or text before the root fails. In an attribute value, a
+/// reference to an entity the document type does not declare reads as empty
+/// text, as QDom reads it, and one to a declared entity fails.
 fn parse_preset(xml: &str, version: KppVersion) -> Result<Parts, KritaError> {
-    let xml =
+    let (xml, declared) =
         qt_input_after_prolog(xml).ok_or_else(|| malformed("preset XML fails before its root"))?;
+    let entity = |name: &str| qt_entity(name, &declared);
     let mut reader = Reader::from_str(xml);
     let mut depth = 0usize;
     let mut root = None;
@@ -251,7 +256,7 @@ fn parse_preset(xml: &str, version: KppVersion) -> Result<Parts, KritaError> {
                 if open.is_some() {
                     // Text of a nested element counts toward the open one's.
                 } else if depth == 0 {
-                    root = Some(attributes(e, WHAT)?);
+                    root = Some(attributes(e, WHAT, entity)?);
                 } else if depth == 1 && element == b"param" {
                     param_count += 1;
                     if param_count > MAX_PRESET_PARAMS {
@@ -261,7 +266,7 @@ fn parse_preset(xml: &str, version: KppVersion) -> Result<Parts, KritaError> {
                             MAX_PRESET_PARAMS,
                         ));
                     }
-                    let mut attrs = attributes(e, WHAT)?;
+                    let mut attrs = attributes(e, WHAT, entity)?;
                     let name = attrs.remove("name").unwrap_or_default();
                     let bytes = attrs.get("type").map(String::as_str) == Some("bytearray");
                     open = Some((Open::Param { name, bytes }, depth, Text::default()));
@@ -280,7 +285,11 @@ fn parse_preset(xml: &str, version: KppVersion) -> Result<Parts, KritaError> {
                             MAX_PRESET_RESOURCES,
                         ));
                     }
-                    open = Some((Open::Resource(attributes(e, WHAT)?), depth, Text::default()));
+                    open = Some((
+                        Open::Resource(attributes(e, WHAT, entity)?),
+                        depth,
+                        Text::default(),
+                    ));
                 }
                 if matches!(event, Event::Start(_)) {
                     depth += 1;

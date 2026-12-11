@@ -17,17 +17,21 @@ pub(super) fn name(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }
 
-/// An element's attributes by qualified name, their values unescaped. A
-/// repeated attribute fails.
+/// An element's attributes by qualified name, their values unescaped with
+/// `entity` giving the text of each entity reference. A repeated attribute
+/// fails, and so does a reference `entity` gives no text for.
 pub(super) fn attributes(
     element: &BytesStart,
     what: &str,
+    entity: impl Fn(&str) -> Option<&'static str>,
 ) -> Result<BTreeMap<String, String>, KritaError> {
     element
         .attributes()
         .map(|attribute| {
             let attribute = attribute.map_err(|e| error(what, e))?;
-            let value = attribute.unescape_value().map_err(|e| error(what, e))?;
+            let value = attribute
+                .unescape_value_with(&entity)
+                .map_err(|e| error(what, e))?;
             Ok((name(attribute.key.as_ref()), value.into_owned()))
         })
         .collect()
