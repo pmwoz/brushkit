@@ -219,9 +219,8 @@ enum Open {
 /// Reads `<Preset>`: its attributes, its `<param>` children and, at version
 /// `5.0`, the `<resource>` children of its first `<resources>`. Other
 /// elements are skipped. The root's name is not checked, as Krita does not
-/// check it. What comes before and after the root is read as
-/// `QDomDocument::setContent` reads it, so a leading BOM or text on either
-/// side of the root fails.
+/// check it. The prolog is read as `QDomDocument::setContent` reads it, so
+/// a leading BOM or text before the root fails.
 fn parse_preset(xml: &str, version: KppVersion) -> Result<Parts, KritaError> {
     let xml =
         qt_input_after_prolog(xml).ok_or_else(|| malformed("preset XML fails before its root"))?;

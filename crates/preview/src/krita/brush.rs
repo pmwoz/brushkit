@@ -132,8 +132,6 @@ pub(super) fn qt_input_after_prolog(text: &str) -> Option<&str> {
     s.prolog().then_some(s.rest)
 }
 
-/// Whether QDom reads `text` after a document's root element: only
-/// whitespace, comments and processing instructions not named `xml`.
 pub(super) fn qt_reads_after_root(text: &str) -> bool {
     let mut s = Scan::new(text);
     loop {
