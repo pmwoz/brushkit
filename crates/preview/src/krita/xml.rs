@@ -22,12 +22,15 @@ pub(super) fn name(bytes: &[u8]) -> String {
 pub(super) fn attributes(
     element: &BytesStart,
     what: &str,
+    entity: impl Fn(&str) -> Option<&'static str>,
 ) -> Result<BTreeMap<String, String>, KritaError> {
     element
         .attributes()
         .map(|attribute| {
             let attribute = attribute.map_err(|e| error(what, e))?;
-            let value = attribute.unescape_value().map_err(|e| error(what, e))?;
+            let value = attribute
+                .unescape_value_with(&entity)
+                .map_err(|e| error(what, e))?;
             Ok((name(attribute.key.as_ref()), value.into_owned()))
         })
         .collect()

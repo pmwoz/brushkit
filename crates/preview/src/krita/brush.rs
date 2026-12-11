@@ -127,9 +127,34 @@ pub(super) fn read_brush(text: &str) -> Result<Option<BrushDefinition>, KritaErr
     s.brush()
 }
 
-pub(super) fn qt_input_after_prolog(text: &str) -> Option<&str> {
+pub(super) fn qt_input_after_prolog(text: &str) -> Option<(&str, Declared<'_>)> {
     let mut s = Scan::new(text);
-    s.prolog().then_some(s.rest)
+    s.prolog().then_some((
+        s.rest,
+        Declared {
+            names: s.declared_entities,
+            may_declare_any_name: s.references_internal_parameter_entity,
+        },
+    ))
+}
+
+pub(super) struct Declared<'a> {
+    names: BTreeSet<&'a str>,
+    may_declare_any_name: bool,
+}
+
+/// The text QDom reads for `&name;`: a predefined entity's, or empty text
+/// for an entity the internal subset cannot declare. `None` for a name QDom
+/// fails on and for an entity the internal subset may declare.
+pub(super) fn qt_entity(name: &str, declared: &Declared) -> Option<&'static str> {
+    if name.is_empty() || name_len(name) < name.len() {
+        return None;
+    }
+    match resolve_predefined_entity(name) {
+        Some(text) => Some(text),
+        None if declared.may_declare_any_name || declared.names.contains(name) => None,
+        None => Some(""),
+    }
 }
 
 pub(super) fn qt_reads_after_root(text: &str) -> bool {
@@ -154,6 +179,8 @@ pub(super) fn qt_reads_after_root(text: &str) -> bool {
 struct Scan<'a> {
     rest: &'a str,
     declared_entities: BTreeSet<&'a str>,
+    internal_parameter_entities: BTreeSet<&'a str>,
+    references_internal_parameter_entity: bool,
 }
 
 impl<'a> Scan<'a> {
@@ -165,6 +192,8 @@ impl<'a> Scan<'a> {
                 .next()
                 .unwrap_or_default(),
             declared_entities: BTreeSet::new(),
+            internal_parameter_entities: BTreeSet::new(),
+            references_internal_parameter_entity: false,
         }
     }
 
@@ -363,14 +392,30 @@ impl<'a> Scan<'a> {
             } else if self.eat("<?") {
                 self.instruction(false)
             } else if self.eat("%") {
-                self.name().is_some() && self.eat(";")
+                match self.name() {
+                    Some(name) if self.eat(";") => {
+                        self.references_internal_parameter_entity |=
+                            self.internal_parameter_entities.contains(name);
+                        true
+                    }
+                    _ => false,
+                }
             } else if self.eat("<!ATTLIST") {
                 self.markup_declaration(true)
             } else if self.eat("<!ENTITY") {
-                let rest = self.rest.trim_start_matches([' ', '\t', '\r', '\n']);
-                let name = &rest[..name_len(rest)];
-                if !rest.starts_with('%') && !name.is_empty() {
+                let space = [' ', '\t', '\r', '\n'];
+                let rest = self.rest.trim_start_matches(space);
+                let (parameter, rest) = match rest.strip_prefix('%') {
+                    Some(rest) => (true, rest.trim_start_matches(space)),
+                    None => (false, rest),
+                };
+                let (name, rest) = rest.split_at(name_len(rest));
+                if !name.is_empty() && !parameter {
                     self.declared_entities.insert(name);
+                } else if !name.is_empty()
+                    && rest.trim_start_matches(space).starts_with(['"', '\''])
+                {
+                    self.internal_parameter_entities.insert(name);
                 }
                 self.markup_declaration(false)
             } else if self.eat("<!ELEMENT") || self.eat("<!NOTATION") {

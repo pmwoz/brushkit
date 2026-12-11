@@ -1,7 +1,9 @@
 //! Krita presets, `.kpp`: a PNG whose image is the thumbnail and whose text
 //! chunks carry the preset.
 
-use super::brush::{qt_input_after_prolog, qt_reads_after_root, read_brush, BrushDefinition, Tip};
+use super::brush::{
+    qt_entity, qt_input_after_prolog, qt_reads_after_root, read_brush, BrushDefinition, Tip,
+};
 use super::xml::{self, attributes, Text};
 use super::{malformed, png_text, too_large, KritaError};
 use base64::alphabet::STANDARD;
@@ -222,8 +224,9 @@ enum Open {
 /// check it. The prolog is read as `QDomDocument::setContent` reads it, so
 /// a leading BOM or text before the root fails.
 fn parse_preset(xml: &str, version: KppVersion) -> Result<Parts, KritaError> {
-    let xml =
+    let (xml, declared) =
         qt_input_after_prolog(xml).ok_or_else(|| malformed("preset XML fails before its root"))?;
+    let entity = |name: &str| qt_entity(name, &declared);
     let mut reader = Reader::from_str(xml);
     let mut depth = 0usize;
     let mut root = None;
@@ -251,7 +254,7 @@ fn parse_preset(xml: &str, version: KppVersion) -> Result<Parts, KritaError> {
                 if open.is_some() {
                     // Text of a nested element counts toward the open one's.
                 } else if depth == 0 {
-                    root = Some(attributes(e, WHAT)?);
+                    root = Some(attributes(e, WHAT, entity)?);
                 } else if depth == 1 && element == b"param" {
                     param_count += 1;
                     if param_count > MAX_PRESET_PARAMS {
@@ -261,7 +264,7 @@ fn parse_preset(xml: &str, version: KppVersion) -> Result<Parts, KritaError> {
                             MAX_PRESET_PARAMS,
                         ));
                     }
-                    let mut attrs = attributes(e, WHAT)?;
+                    let mut attrs = attributes(e, WHAT, entity)?;
                     let name = attrs.remove("name").unwrap_or_default();
                     let bytes = attrs.get("type").map(String::as_str) == Some("bytearray");
                     open = Some((Open::Param { name, bytes }, depth, Text::default()));
@@ -280,7 +283,11 @@ fn parse_preset(xml: &str, version: KppVersion) -> Result<Parts, KritaError> {
                             MAX_PRESET_RESOURCES,
                         ));
                     }
-                    open = Some((Open::Resource(attributes(e, WHAT)?), depth, Text::default()));
+                    open = Some((
+                        Open::Resource(attributes(e, WHAT, entity)?),
+                        depth,
+                        Text::default(),
+                    ));
                 }
                 if matches!(event, Event::Start(_)) {
                     depth += 1;
@@ -731,6 +738,14 @@ pub(super) mod tests {
             (r#"<Brush type="png_brush" filename="tip.png" a="&#xD83D;&#xDE00;"/>"#.into(), "tip.png", a("\u{1f600}")),
             (r#"<Brush type="png_brush" filename="tip.png" a="x&#9;y	z"/>"#.into(), "tip.png", a("x\ty\tz")),
             (r#"<!DOCTYPE x [<!ENTITY % e "v">]><Brush type="png_brush" filename="tip.png" a="&e;"/>"#.into(), "tip.png", a("")),
+            (r#"<!DOCTYPE x [<!ENTITY % d "<!ENTITY f 'v'>"> %d;]><Brush type="png_brush" filename="t&e;ip.png"/>"#.into(), "tip.png", BTreeMap::new()),
+            (r#"<!DOCTYPE x [<!ENTITY % d SYSTEM "x.dtd"> <!ENTITY % d "<!ENTITY e 'v'>"> %d;]><Brush type="png_brush" filename="t&e;ip.png"/>"#.into(), "tip.png", BTreeMap::new()),
+            (r#"<!DOCTYPE x [<!ENTITY % d "<!-- <!ENTITY e 'v'> -->"> %d;]><Brush type="png_brush" filename="t&e;ip.png"/>"#.into(), "tip.png", BTreeMap::new()),
+            (r#"<!DOCTYPE x [<!ENTITY % d "<!ENTITY f '<!ENTITY e x'>"> %d;]><Brush type="png_brush" filename="t&e;ip.png"/>"#.into(), "tip.png", BTreeMap::new()),
+            (r#"<!DOCTYPE x [<!ENTITY % d "<?pi <!ENTITY e 'v'>?>"> %d;]><Brush type="png_brush" filename="t&e;ip.png"/>"#.into(), "tip.png", BTreeMap::new()),
+            (r#"<!DOCTYPE x [<!ENTITY % d "<!ENTITY f 'a&amp;b'>"> %d;]><Brush type="png_brush" filename="t&e;ip.png"/>"#.into(), "tip.png", BTreeMap::new()),
+            (r#"<!DOCTYPE x [<!ENTITY % d "&#32;"> %d;]><Brush type="png_brush" filename="t&e;ip.png"/>"#.into(), "tip.png", BTreeMap::new()),
+            (r#"<!DOCTYPE x [<!ENTITY % d "<!ENTITY f '&lt;'>"> %d;]><Brush type="png_brush" filename="t&e;ip.png"/>"#.into(), "tip.png", BTreeMap::new()),
             ("<Brush type=\"png_brush\" filename=\"tip.png\" a\u{301}=\"&x\u{301};\"/>".into(), "tip.png", BTreeMap::from([("a\u{301}".to_string(), String::new())])),
         ] {
             assert_eq!(file(&text), (file_name.to_string(), attributes), "{text:?}");
@@ -1104,6 +1119,143 @@ pub(super) mod tests {
                     "{after:?}"
                 );
             }
+        }
+    }
+
+    /// Each value read is what Qt 5.15.7's `QDomDocument::setContent` reads
+    /// from the same preset once `QImageReader::text` returns it, or its
+    /// failure.
+    #[test]
+    fn an_entity_in_a_preset_attribute_reads_as_qdom_reads_it() {
+        let read = |text: &str| {
+            let chunk = [b"preset\0\x01\0\0\0".as_slice(), &zlib(text.as_bytes())].concat();
+            parse_kpp(&png(&[
+                (b"IHDR", &[0, 0, 0, 1, 0, 0, 0, 1, 8, 0, 0, 0, 0]),
+                (b"tEXt", b"version\x005.0"),
+                (b"iTXt", &chunk),
+            ]))
+        };
+        for (text, name) in [
+            (r#"<Preset name="&e;" paintopid="paintbrush"/>"#, ""),
+            (r#"<Preset name="a&e;b" paintopid="paintbrush"/>"#, "ab"),
+            (r#"<Preset name="&e;a&f;" paintopid="paintbrush"/>"#, "a"),
+            (
+                r#"<Preset name="a&amp;&lt;b" paintopid="paintbrush"/>"#,
+                "a&<b",
+            ),
+            (
+                r#"<!DOCTYPE Preset><Preset name="&e;" paintopid="paintbrush"/>"#,
+                "",
+            ),
+            (
+                r#"<!DOCTYPE Preset [<!ENTITY f "F">]><Preset name="a&e;" paintopid="paintbrush"/>"#,
+                "a",
+            ),
+            (
+                r#"<!DOCTYPE Preset [<!ENTITY % e "v">]><Preset name="a&e;" paintopid="paintbrush"/>"#,
+                "a",
+            ),
+            (
+                r#"<!DOCTYPE Preset [<!ENTITY % d SYSTEM "x.dtd"> %d;]><Preset name="a&e;" paintopid="paintbrush"/>"#,
+                "a",
+            ),
+            (
+                r#"<!DOCTYPE Preset [%d;]><Preset name="a&e;" paintopid="paintbrush"/>"#,
+                "a",
+            ),
+            (
+                r#"<!DOCTYPE Preset [<!ENTITY % d "<!ENTITY e 'v'>">]><Preset name="a&e;" paintopid="paintbrush"/>"#,
+                "a",
+            ),
+            (r#"<Preset name="a&e-1.x:y;" paintopid="paintbrush"/>"#, "a"),
+            ("<Preset name=\"a&\u{e9};\" paintopid=\"paintbrush\"/>", "a"),
+            (
+                "<Preset name=\"a&x\u{301};\" paintopid=\"paintbrush\"/>",
+                "a",
+            ),
+        ] {
+            assert_eq!(read(text).unwrap().name, name, "{text:?}");
+        }
+        assert_eq!(
+            read(r#"<Preset name="P" paintopid="paint&e;brush"/>"#)
+                .unwrap()
+                .paintop_id,
+            "paintbrush"
+        );
+        let preset = read(
+            r#"<Preset name="P" paintopid="paintbrush"><param name="&e;a" type="byte&e;array">dg==</param><resources><resource type="&e;brushes" name="n&e;" filename="t&e;.png" md5sum="&e;">AAAA</resource></resources></Preset>"#,
+        )
+        .unwrap();
+        assert_eq!(
+            preset.params,
+            BTreeMap::from([("a".to_string(), ParamValue::Bytes(b"v".to_vec()))])
+        );
+        assert_eq!(
+            preset.resources,
+            [Resource {
+                resource_type: "brushes".into(),
+                name: "n".into(),
+                file_name: "t.png".into(),
+                md5: None,
+                bytes: vec![0, 0, 0],
+            }]
+        );
+
+        for text in [
+            r#"<Preset name="a&e f;" paintopid="paintbrush"/>"#,
+            r#"<Preset name="a&;" paintopid="paintbrush"/>"#,
+            r#"<Preset name="a&1e;" paintopid="paintbrush"/>"#,
+            "<Preset name=\"a&x\u{10400};\" paintopid=\"paintbrush\"/>",
+            r#"<Preset name="a&e" paintopid="paintbrush"/>"#,
+            r#"<!DOCTYPE Preset [<!ENTITY e SYSTEM "x.xml">]><Preset name="a&e;" paintopid="paintbrush"/>"#,
+            r#"<!DOCTYPE Preset [<!ENTITY e "&#60;">]><Preset name="a&e;" paintopid="paintbrush"/>"#,
+        ] {
+            assert!(
+                matches!(read(text), Err(KritaError::Malformed(_))),
+                "{text:?}"
+            );
+        }
+    }
+
+    /// Qt 5.15.7 reads each of these presets.
+    #[test]
+    fn an_entity_the_document_type_may_declare_fails_where_qdom_reads_it() {
+        let read = |text: &str| {
+            let chunk = [b"preset\0\x01\0\0\0".as_slice(), &zlib(text.as_bytes())].concat();
+            parse_kpp(&png(&[
+                (b"IHDR", &[0, 0, 0, 1, 0, 0, 0, 1, 8, 0, 0, 0, 0]),
+                (b"tEXt", b"version\x005.0"),
+                (b"iTXt", &chunk),
+            ]))
+        };
+        const DECLARES: &str = r#"<!DOCTYPE Preset [<!ENTITY e "EE">]>"#;
+        for preset in [
+            r#"<Preset name="&e;" paintopid="paintbrush"/>"#,
+            r#"<Preset name="P" paintopid="paintbrush"><param name="&e;">v</param></Preset>"#,
+            r#"<Preset name="P" paintopid="paintbrush"><resources><resource type="brushes" name="&e;" filename="t.png" md5sum="m">AAAA</resource></resources></Preset>"#,
+        ] {
+            assert!(
+                matches!(
+                    read(&format!("{DECLARES}{preset}")),
+                    Err(KritaError::Malformed(_))
+                ),
+                "{preset:?}"
+            );
+        }
+        for doctype in [
+            r#"<!DOCTYPE Preset [<!ENTITY % d "<!ENTITY e 'v'>"> %d;]>"#,
+            "<!DOCTYPE Preset [<!ENTITY % d \"<!ENTITY\n e 'v'>\"> %d;]>",
+            r#"<!DOCTYPE Preset [<!ENTITY % d "<!ENTITY f 'v'><!ENTITY e 'w'>"> %d;]>"#,
+            r#"<!DOCTYPE Preset [<!ENTITY % d "&#60;!ENTITY e 'v'>"> %d;]>"#,
+            r#"<!DOCTYPE Preset [<!ENTITY % d "<!ENTITY f 'v'>"> %d;]>"#,
+            r#"<!DOCTYPE Preset [<!ENTITY % d SYSTEM "x.dtd"> <!ENTITY % d "<!ENTITY e 'v'>"> %d;]>"#,
+            r#"<!DOCTYPE Preset [<!ENTITY % d "<!ENTITY f 'v'>"> <!ENTITY % d "<!ENTITY e 'v'>"> %d;]>"#,
+        ] {
+            let text = format!(r#"{doctype}<Preset name="a&e;" paintopid="paintbrush"/>"#);
+            assert!(
+                matches!(read(&text), Err(KritaError::Malformed(_))),
+                "{text:?}"
+            );
         }
     }
 
