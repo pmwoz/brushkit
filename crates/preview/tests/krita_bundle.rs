@@ -383,3 +383,99 @@ fn a_manifest_and_meta_end_at_their_first_u_fffe_or_u_ffff_as_qdom_reads_them() 
         }
     }
 }
+
+/// Each expected result comes from Qt 5.15.7's `QDomDocument::setContent` on
+/// the same member text, read from a file with namespace processing for the
+/// manifest and without it for meta, as Krita 5 reads them.
+#[test]
+fn content_after_a_manifest_or_meta_root_fails_as_qdom_fails_it() {
+    let full_manifest = format!(
+        r#"{MANIFEST_OPEN} <manifest:file-entry manifest:media-type="brushes" manifest:full-path="brushes/a.png" manifest:md5sum="01"><manifest:tags><manifest:tag>Ink</manifest:tag></manifest:tags></manifest:file-entry>
+{MANIFEST_CLOSE}"#
+    );
+    let full_meta = r#"<?xml version="1.0" encoding="UTF-8"?>
+<meta:meta xmlns:meta="urn:oasis:names:tc:opendocument:xmlns:meta:1.0" xmlns:dc="http://purl.org/dc/elements/1.1">
+ <dc:title>T</dc:title>
+ <meta:meta-userdefined meta:name="tag" meta:value="Ink"/>
+</meta:meta>"#;
+    let empty_manifest = r#"<manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0"/>"#;
+    let open = |manifest: &str, meta: &str| {
+        Bundle::open(&zip_with(&[
+            ("META-INF/manifest.xml", manifest.as_bytes()),
+            ("meta.xml", meta.as_bytes()),
+            ("brushes/a.png", b"a".as_slice()),
+        ]))
+        .map(|_| ())
+    };
+    let latin1 = |text: &str| text.replacen("UTF-8", "ISO-8859-1", 1);
+    for (root, close, empty) in [
+        (full_manifest.as_str(), MANIFEST_CLOSE, empty_manifest),
+        (empty_manifest, MANIFEST_CLOSE, empty_manifest),
+        (full_meta, "</meta:meta>", "<meta:meta/>"),
+        ("<meta:meta/>", "</meta:meta>", "<meta:meta/>"),
+    ] {
+        let manifest_member = close == MANIFEST_CLOSE;
+        let with = |text: String| match manifest_member {
+            true => open(&text, full_meta),
+            false => open(&full_manifest, &text),
+        };
+        for after in [
+            "x",
+            " x",
+            "<!-- c -->x",
+            "<!-- a--b -->",
+            "<!-- c",
+            "<?xml version=\"1.0\"?>",
+            "<?XML x?>",
+            "<?pi x",
+            "&#120;",
+            "&#32;",
+            "&amp;",
+            "<![CDATA[x]]>",
+            "<![CDATA[]]>",
+            "<!DOCTYPE x>",
+            "<!x>",
+            close,
+            "<",
+            ">",
+            "\u{200b}",
+            "\u{a0}x",
+            "\u{a0}",
+            empty,
+            "x\u{fffe}",
+            "x\u{fffe}<broken",
+            "x<broken",
+        ] {
+            assert!(
+                matches!(
+                    with(format!("{root}{after}")),
+                    Err(KritaError::Malformed(_))
+                ),
+                "{root:?} {after:?}"
+            );
+        }
+        for after in [
+            " ",
+            "<!-- c -->",
+            "<!-- c --> <!-- d -->",
+            "<?pi x?>",
+            "<?pi?>",
+            r#"<?xml-stylesheet href="a"?>"#,
+            "<?a:b x?>",
+            "<?a:?>",
+            "\u{fffe}x",
+            "<!-- c -->\u{fffe}x",
+        ] {
+            assert_eq!(with(format!("{root}{after}")), Ok(()), "{root:?} {after:?}");
+        }
+        if root.starts_with("<?xml") {
+            // Qt decodes a Latin-1 member's U+FFFE as three Latin-1
+            // characters, not as the end of its input.
+            assert!(matches!(
+                with(format!("{}\u{fffe}", latin1(root))),
+                Err(KritaError::Malformed(_))
+            ));
+            assert_eq!(with(format!("{}<!-- c -->", latin1(root))), Ok(()));
+        }
+    }
+}
