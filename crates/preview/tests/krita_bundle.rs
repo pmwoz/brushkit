@@ -305,7 +305,9 @@ fn resources_carry_their_tags() {
 
 /// Each expected result comes from Qt 5.15.7's `QDomDocument::setContent` on
 /// the same text, with namespace processing for the manifest and without it
-/// for meta, as Krita 5 reads them.
+/// for meta, as Krita 5 reads them. Qt decodes a text that declares
+/// ISO-8859-1 as Latin-1, where the bytes of U+FFFE or U+FFFF are three
+/// ordinary characters.
 #[test]
 fn a_manifest_and_meta_end_at_their_first_u_fffe_or_u_ffff_as_qdom_reads_them() {
     let manifest = |path: &str, tag: &str| {
@@ -363,17 +365,23 @@ fn a_manifest_and_meta_end_at_their_first_u_fffe_or_u_ffff_as_qdom_reads_them() 
                 "{manifest:?} {meta:?}"
             );
         }
-        for after in [end.to_string(), format!("{end}<junk")] {
-            for (manifest, meta) in [
-                (format!("{plain_manifest}{after}"), plain_meta.clone()),
-                (plain_manifest.clone(), format!("{plain_meta}{after}")),
-            ] {
-                assert_eq!(
-                    open(&manifest, &meta).unwrap(),
-                    (1, "T".to_string()),
-                    "{manifest:?} {meta:?}"
-                );
-            }
+        let latin1 = |text: &str| {
+            text.replacen("UTF-8", "ISO-8859-1", 1)
+                .replacen("?>", &format!("?>{comment}"), 1)
+        };
+        for (manifest, meta) in [
+            (format!("{plain_manifest}{end}"), plain_meta.clone()),
+            (plain_manifest.clone(), format!("{plain_meta}{end}")),
+            (format!("{plain_manifest}{end}<junk"), plain_meta.clone()),
+            (plain_manifest.clone(), format!("{plain_meta}{end}<junk")),
+            (latin1(&plain_manifest), plain_meta.clone()),
+            (plain_manifest.clone(), latin1(&plain_meta)),
+        ] {
+            assert_eq!(
+                open(&manifest, &meta).unwrap(),
+                (1, "T".to_string()),
+                "{manifest:?} {meta:?}"
+            );
         }
     }
 }

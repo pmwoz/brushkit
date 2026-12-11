@@ -229,18 +229,31 @@ fn read_required(zip: &mut Zip, path: &str, limit: usize) -> Result<Vec<u8>, Kri
     read(zip, path, limit)
 }
 
-/// The text of an XML member as Krita's QDom reads it: without a byte order
-/// mark and up to its first U+FFFE or U+FFFF.
-fn utf8<'b>(bytes: &'b [u8], what: &str) -> Result<&'b str, KritaError> {
+/// Qt cuts only a text it decodes as UTF-8. A text that declares another
+/// encoding still reads whole as UTF-8, as before.
+fn qdom_text<'b>(bytes: &'b [u8], what: &str) -> Result<&'b str, KritaError> {
     let text = std::str::from_utf8(bytes).map_err(|e| xml::error(what, e))?;
-    Ok(xml::qt_input(text.strip_prefix('\u{feff}').unwrap_or(text)))
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    Ok(if declares_other_encoding(text) {
+        text
+    } else {
+        xml::qt_input(text)
+    })
+}
+
+fn declares_other_encoding(text: &str) -> bool {
+    let Ok(Event::Decl(decl)) = Reader::from_str(text).read_event() else {
+        return false;
+    };
+    decl.encoding()
+        .is_some_and(|name| !name.is_ok_and(|name| name.eq_ignore_ascii_case(b"utf-8")))
 }
 
 /// Reads the manifest as Krita does, with namespaces: the root must be
 /// `manifest` in the OpenDocument manifest namespace, and each `file-entry`
 /// child in that namespace is an entry, its attributes in that namespace too.
 fn parse_manifest(bytes: &[u8]) -> Result<Vec<BundleResource>, KritaError> {
-    let mut reader = NsReader::from_str(utf8(bytes, MANIFEST)?);
+    let mut reader = NsReader::from_str(qdom_text(bytes, MANIFEST)?);
     let mut entries: Vec<BundleResource> = Vec::new();
     let mut index = HashMap::new();
     let mut depth = 0usize;
@@ -356,7 +369,7 @@ fn file_entry(
 /// Reads `meta.xml` as Krita does, by qualified tag names: Krita bundles
 /// before 5 declare no namespaces.
 fn parse_meta(bytes: &[u8]) -> Result<BundleMeta, KritaError> {
-    let mut reader = Reader::from_str(utf8(bytes, META)?);
+    let mut reader = Reader::from_str(qdom_text(bytes, META)?);
     let mut meta = BundleMeta::default();
     let mut depth = 0usize;
     let mut root = false;
