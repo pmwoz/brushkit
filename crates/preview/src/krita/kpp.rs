@@ -138,6 +138,10 @@ impl Resource {
 /// `version` text whose fault lies past what is left of that limit counts as
 /// decoding, so it fails with [`KritaError::TooLarge`] or
 /// [`KritaError::Malformed`] where Krita reads the earlier text.
+///
+/// Inflate work grows linearly with the file size. Each compressed byte is
+/// inflated at most twice, once in its text's decode check and once when the
+/// text is read.
 pub fn parse_kpp(bytes: &[u8]) -> Result<KppPreset, KritaError> {
     if bytes.len() > MAX_PRESET_FILE_BYTES {
         return Err(too_large(".kpp file", bytes.len(), MAX_PRESET_FILE_BYTES));

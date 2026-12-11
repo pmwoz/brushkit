@@ -111,23 +111,28 @@ pub fn kpp_file_compressed(version: &str, preset: &str) -> Vec<u8> {
 }
 
 fn kpp_png(version: &str, preset_chunk: &[u8; 4], preset: &[u8]) -> Vec<u8> {
+    let mut texts = text_chunk(b"tEXt", "version", version.as_bytes());
+    texts.extend(text_chunk(preset_chunk, "preset", preset));
+    png_with_texts(&texts)
+}
+
+/// A PNG chunk of `kind` whose data is `keyword`, a NUL and `text`.
+pub fn text_chunk(kind: &[u8; 4], keyword: &str, text: &[u8]) -> Vec<u8> {
+    let mut chunk = kind.to_vec();
+    chunk.extend_from_slice(keyword.as_bytes());
+    chunk.push(0);
+    chunk.extend_from_slice(text);
+    let mut out = (chunk.len() as u32 - 4).to_be_bytes().to_vec();
+    out.extend_from_slice(&chunk);
+    out.extend_from_slice(&crc32(&chunk).to_be_bytes());
+    out
+}
+
+/// A 1x1 gray PNG with `texts`, whole chunks, between its IHDR and its IDAT.
+pub fn png_with_texts(texts: &[u8]) -> Vec<u8> {
     let png = gray_png(1, 1, 0);
     let after_ihdr = 8 + 25;
-    let mut out = png[..after_ihdr].to_vec();
-    for (kind, key, value) in [
-        (b"tEXt", "version", version.as_bytes()),
-        (preset_chunk, "preset", preset),
-    ] {
-        let mut chunk = kind.to_vec();
-        chunk.extend_from_slice(key.as_bytes());
-        chunk.push(0);
-        chunk.extend_from_slice(value);
-        out.extend_from_slice(&(chunk.len() as u32 - 4).to_be_bytes());
-        out.extend_from_slice(&chunk);
-        out.extend_from_slice(&crc32(&chunk).to_be_bytes());
-    }
-    out.extend_from_slice(&png[after_ihdr..]);
-    out
+    [&png[..after_ihdr], texts, &png[after_ihdr..]].concat()
 }
 
 /// A zlib stream of `bytes` in stored DEFLATE blocks.
