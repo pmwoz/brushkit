@@ -1107,6 +1107,104 @@ pub(super) mod tests {
         }
     }
 
+    /// Each value read is what Qt 5.15.7's `QDomDocument::setContent` reads
+    /// from the same preset once `QImageReader::text` returns it. Qt fails
+    /// each text of the first list. It expands the entity each text of the
+    /// second list declares, which this reader does not.
+    #[test]
+    fn an_entity_in_a_preset_attribute_reads_as_qdom_reads_it() {
+        let read = |text: &str| {
+            let chunk = [b"preset\0\x01\0\0\0".as_slice(), &zlib(text.as_bytes())].concat();
+            parse_kpp(&png(&[
+                (b"IHDR", &[0, 0, 0, 1, 0, 0, 0, 1, 8, 0, 0, 0, 0]),
+                (b"tEXt", b"version\x005.0"),
+                (b"iTXt", &chunk),
+            ]))
+        };
+        for (text, name) in [
+            (r#"<Preset name="&e;" paintopid="paintbrush"/>"#, ""),
+            (r#"<Preset name="a&e;b" paintopid="paintbrush"/>"#, "ab"),
+            (r#"<Preset name="&e;a&f;" paintopid="paintbrush"/>"#, "a"),
+            (
+                r#"<Preset name="a&amp;&lt;b" paintopid="paintbrush"/>"#,
+                "a&<b",
+            ),
+            (
+                r#"<!DOCTYPE Preset><Preset name="&e;" paintopid="paintbrush"/>"#,
+                "",
+            ),
+            (
+                r#"<!DOCTYPE Preset [<!ENTITY f "F">]><Preset name="a&e;" paintopid="paintbrush"/>"#,
+                "a",
+            ),
+            (
+                r#"<!DOCTYPE Preset [<!ENTITY % e "v">]><Preset name="a&e;" paintopid="paintbrush"/>"#,
+                "a",
+            ),
+            (r#"<Preset name="a&e-1.x:y;" paintopid="paintbrush"/>"#, "a"),
+            ("<Preset name=\"a&\u{e9};\" paintopid=\"paintbrush\"/>", "a"),
+            (
+                "<Preset name=\"a&x\u{301};\" paintopid=\"paintbrush\"/>",
+                "a",
+            ),
+        ] {
+            assert_eq!(read(text).unwrap().name, name, "{text:?}");
+        }
+        assert_eq!(
+            read(r#"<Preset name="P" paintopid="paint&e;brush"/>"#)
+                .unwrap()
+                .paintop_id,
+            "paintbrush"
+        );
+        let preset = read(
+            r#"<Preset name="P" paintopid="paintbrush"><param name="&e;a" type="byte&e;array">dg==</param><resources><resource type="&e;brushes" name="n&e;" filename="t&e;.png" md5sum="&e;">AAAA</resource></resources></Preset>"#,
+        )
+        .unwrap();
+        assert_eq!(
+            preset.params,
+            BTreeMap::from([("a".to_string(), ParamValue::Bytes(b"v".to_vec()))])
+        );
+        assert_eq!(
+            preset.resources,
+            [Resource {
+                resource_type: "brushes".into(),
+                name: "n".into(),
+                file_name: "t.png".into(),
+                md5: None,
+                bytes: vec![0, 0, 0],
+            }]
+        );
+
+        for text in [
+            r#"<Preset name="a&e f;" paintopid="paintbrush"/>"#,
+            r#"<Preset name="a&;" paintopid="paintbrush"/>"#,
+            r#"<Preset name="a&1e;" paintopid="paintbrush"/>"#,
+            "<Preset name=\"a&x\u{10400};\" paintopid=\"paintbrush\"/>",
+            r#"<Preset name="a&e" paintopid="paintbrush"/>"#,
+            r#"<!DOCTYPE Preset [<!ENTITY e SYSTEM "x.xml">]><Preset name="a&e;" paintopid="paintbrush"/>"#,
+            r#"<!DOCTYPE Preset [<!ENTITY e "&#60;">]><Preset name="a&e;" paintopid="paintbrush"/>"#,
+        ] {
+            assert!(
+                matches!(read(text), Err(KritaError::Malformed(_))),
+                "{text:?}"
+            );
+        }
+        const DECLARES: &str = r#"<!DOCTYPE Preset [<!ENTITY e "EE">]>"#;
+        for preset in [
+            r#"<Preset name="&e;" paintopid="paintbrush"/>"#,
+            r#"<Preset name="P" paintopid="paintbrush"><param name="&e;">v</param></Preset>"#,
+            r#"<Preset name="P" paintopid="paintbrush"><resources><resource type="brushes" name="&e;" filename="t.png" md5sum="m">AAAA</resource></resources></Preset>"#,
+        ] {
+            assert!(
+                matches!(
+                    read(&format!("{DECLARES}{preset}")),
+                    Err(KritaError::Malformed(_))
+                ),
+                "{preset:?}"
+            );
+        }
+    }
+
     #[test]
     fn a_preset_ends_at_its_first_u_fffe_or_u_ffff_as_qdom_reads_it() {
         let read = |text: &str| {
