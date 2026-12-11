@@ -1,7 +1,7 @@
 //! Krita presets, `.kpp`: a PNG whose image is the thumbnail and whose text
 //! chunks carry the preset.
 
-use super::brush::{after_prolog, read_brush, BrushDefinition, Tip};
+use super::brush::{qt_input_after_prolog, read_brush, BrushDefinition, Tip};
 use super::xml::{self, attributes, Text};
 use super::{malformed, png_text, too_large, KritaError};
 use base64::alphabet::STANDARD;
@@ -222,7 +222,8 @@ enum Open {
 /// check it. The prolog is read as `QDomDocument::setContent` reads it, so
 /// a leading BOM or text before the root fails.
 fn parse_preset(xml: &str, version: KppVersion) -> Result<Parts, KritaError> {
-    let xml = after_prolog(xml).ok_or_else(|| malformed("preset XML fails before its root"))?;
+    let xml =
+        qt_input_after_prolog(xml).ok_or_else(|| malformed("preset XML fails before its root"))?;
     let mut reader = Reader::from_str(xml);
     let mut depth = 0usize;
     let mut root = None;
@@ -1032,9 +1033,6 @@ pub(super) mod tests {
         }
     }
 
-    /// Qt 5.15.7's `QDomDocument::setContent` ends its input at the first
-    /// U+FFFE or U+FFFF. It fails each text of the first list and reads the
-    /// others, once `QImageReader::text` returns them.
     #[test]
     fn a_preset_ends_at_its_first_u_fffe_or_u_ffff_as_qdom_reads_it() {
         let read = |text: &str| {
@@ -1043,6 +1041,7 @@ pub(super) mod tests {
                 (b"IHDR", &[0, 0, 0, 1, 0, 0, 0, 1, 8, 0, 0, 0, 0]),
                 (b"tEXt", b"version\x005.0"),
                 (b"iTXt", &chunk),
+                (b"IDAT", &zlib(&[0, 0])),
             ]))
         };
         let preset = |inside: &str| {

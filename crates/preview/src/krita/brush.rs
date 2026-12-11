@@ -127,9 +127,7 @@ pub(super) fn read_brush(text: &str) -> Result<Option<BrushDefinition>, KritaErr
     s.brush()
 }
 
-/// `text` from the `<` of its root element up to its first U+FFFE or
-/// U+FFFF, or `None` when `QDomDocument::setContent` fails before the root.
-pub(super) fn after_prolog(text: &str) -> Option<&str> {
+pub(super) fn qt_input_after_prolog(text: &str) -> Option<&str> {
     let mut s = Scan::new(text);
     s.prolog().then_some(s.rest)
 }
