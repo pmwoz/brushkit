@@ -116,7 +116,6 @@ fn kpp_png(version: &str, preset_chunk: &[u8; 4], preset: &[u8]) -> Vec<u8> {
     png_with_texts(&texts)
 }
 
-/// A PNG chunk of `kind` whose data is `keyword`, a NUL and `text`.
 pub fn text_chunk(kind: &[u8; 4], keyword: &str, text: &[u8]) -> Vec<u8> {
     let mut chunk = kind.to_vec();
     chunk.extend_from_slice(keyword.as_bytes());
@@ -128,7 +127,6 @@ pub fn text_chunk(kind: &[u8; 4], keyword: &str, text: &[u8]) -> Vec<u8> {
     out
 }
 
-/// A 1x1 gray PNG with `texts`, whole chunks, between its IHDR and its IDAT.
 pub fn png_with_texts(texts: &[u8]) -> Vec<u8> {
     let png = gray_png(1, 1, 0);
     let after_ihdr = 8 + 25;

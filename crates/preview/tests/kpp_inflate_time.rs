@@ -1,8 +1,3 @@
-//! `parse_kpp` on `.kpp` files whose compressed texts cost inflate work but
-//! inflate to almost nothing. Each file is timed against a baseline: the same
-//! chunks under the keyword `presex`, which the reader walks and checks
-//! without inflating them.
-
 mod common;
 
 use std::sync::{Mutex, PoisonError};
@@ -11,12 +6,6 @@ use std::time::{Duration, Instant};
 use brushkit_preview::krita::parse_kpp;
 use common::{png_with_texts, text_chunk, zlib_stored};
 
-/// A crafted file may take [`TIMES`] its baseline's time plus [`SLACK`].
-/// Many small chunks cost their baseline a CRC each, so the factor bounds the
-/// decode check per chunk. One large chunk costs its baseline almost nothing,
-/// so the slack bounds its inflate. Each test's size keeps the crafted file
-/// well inside the bound with zlib-rs in a debug build and outside it with
-/// miniz_oxide.
 const TIMES: u32 = 6;
 const SLACK: Duration = Duration::from_millis(60);
 
@@ -42,15 +31,14 @@ impl Bits {
     }
 }
 
-/// An empty fixed-Huffman block, 10 bits.
 fn fixed_empty(bits: &mut Bits) {
     bits.put(0, 1); // Not the final block.
     bits.put(1, 2); // Fixed Huffman.
     bits.put(0, 7); // End of block, fixed code 0000000.
 }
 
-/// An empty dynamic-Huffman block, 92 bits. Literal 0, end of block and the
-/// two distances have length 1, so every code is complete.
+/// Literal 0, end of block and the two distances have length 1, so every
+/// code is complete.
 fn dynamic_empty(bits: &mut Bits) {
     bits.put(0, 1); // Not the final block.
     bits.put(2, 2); // Dynamic Huffman.
@@ -72,8 +60,6 @@ fn dynamic_empty(bits: &mut Bits) {
     bits.put(1, 1); // End of block, "1" as literal 0 is "0".
 }
 
-/// A zlib stream of empty `block`s in about `bytes`, then a final stored
-/// block of [`PRESET`].
 fn empty_blocks_then_preset(block: fn(&mut Bits), bytes: usize) -> Vec<u8> {
     let mut four = Bits::default();
     for _ in 0..4 {
@@ -89,7 +75,6 @@ fn ztxt(keyword: &str, stream: &[u8]) -> Vec<u8> {
     text_chunk(b"zTXt", keyword, &[&[0], stream].concat())
 }
 
-/// A version 2.2 `.kpp` with `texts` after its version.
 fn kpp(texts: &[&[u8]]) -> Vec<u8> {
     let version = text_chunk(b"tEXt", "version", b"2.2");
     png_with_texts(&[&version, &texts.concat()[..]].concat())
@@ -99,7 +84,6 @@ fn good_preset() -> Vec<u8> {
     ztxt("preset", &zlib_stored(PRESET.as_bytes()))
 }
 
-/// The tests time one file at a time, so they do not share a core.
 static TIMING: Mutex<()> = Mutex::new(());
 
 fn fastest_parse(bytes: &[u8]) -> Duration {

@@ -15,7 +15,6 @@ brushkit-abr = { path = "crates/abr", version = "0.15.6" }
 brushkit-preview = { path = "crates/preview", version = "0.15.6", default-features = false }
 thiserror = "2"
 byteorder = "1"
-# zlib-rs costs far less than miniz_oxide per compressed byte of a crafted stream.
 flate2 = { version = "1.1.10", features = ["zlib-rs"] }
 unicode-general-category = "1.1.0"
 # The Krita reader's XML and base64. plist 1.8 already depends on both, so
