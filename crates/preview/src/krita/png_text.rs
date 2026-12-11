@@ -527,6 +527,33 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn only_the_bytes_before_the_nul_count_against_the_limit() {
+        for (before, fits) in [(64, true), (65, false)] {
+            let text = [vec![b'a'; before], b"\0".to_vec(), vec![b'b'; 100]].concat();
+            let png = png(&[
+                (b"tEXt", &[b"text\0", text.as_slice()].concat()),
+                (b"zTXt", &[b"ztxt\0\0".as_slice(), &zlib(&text)].concat()),
+                (b"iTXt", &[b"itxt\0\0\0\0\0".as_slice(), &text].concat()),
+                (
+                    b"iTXt",
+                    &[b"izip\0\x01\0\0\0".as_slice(), &zlib(&text)].concat(),
+                ),
+            ]);
+            for key in ["text", "ztxt", "itxt", "izip"] {
+                let read = read(&png, key);
+                if fits {
+                    assert_eq!(read.unwrap().unwrap(), "a".repeat(64), "{key}");
+                } else {
+                    assert!(
+                        matches!(read, Err(KritaError::TooLarge { size: 65, .. })),
+                        "{key} {read:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn broken_pngs_are_malformed() {
         let ok = png(&[(b"tEXt", b"k\0v")]);
         let mut huge = ok.clone();
