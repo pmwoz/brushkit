@@ -1032,6 +1032,46 @@ pub(super) mod tests {
         }
     }
 
+    /// Qt 5.15.7's `QDomDocument::setContent` ends its input at the first
+    /// U+FFFE or U+FFFF. It fails each text of the first list and reads the
+    /// others, once `QImageReader::text` returns them.
+    #[test]
+    fn a_preset_ends_at_its_first_u_fffe_or_u_ffff_as_qdom_reads_it() {
+        let read = |text: &str| {
+            let chunk = [b"preset\0\x01\0\0\0".as_slice(), &zlib(text.as_bytes())].concat();
+            parse_kpp(&png(&[
+                (b"IHDR", &[0, 0, 0, 1, 0, 0, 0, 1, 8, 0, 0, 0, 0]),
+                (b"tEXt", b"version\x005.0"),
+                (b"iTXt", &chunk),
+            ]))
+        };
+        let preset = |inside: &str| {
+            format!(
+                r#"<Preset name="P" paintopid="paintbrush"><param name="a">{inside}</param></Preset>"#
+            )
+        };
+        for end in ["\u{fffe}", "\u{ffff}"] {
+            for text in [
+                format!(r#"<Preset name="A{end}B" paintopid="paintbrush"/>"#),
+                preset(&format!("x{end}y")),
+                preset(&format!("<![CDATA[x{end}y]]>")),
+                format!("<!--{end}-->{}", preset("")),
+                format!("{}<!--{end}-->", preset("")),
+            ] {
+                assert!(
+                    matches!(read(&text), Err(KritaError::Malformed(_))),
+                    "{text:?}"
+                );
+            }
+            for text in [
+                format!("{}{end}", preset("")),
+                format!("{}{end}<broken", preset("")),
+            ] {
+                assert_eq!(read(&text).unwrap().name, "P", "{text:?}");
+            }
+        }
+    }
+
     #[test]
     fn only_texts_before_the_image_data_are_read() {
         let text = |key: &str, value: &str| [key.as_bytes(), b"\0", value.as_bytes()].concat();
