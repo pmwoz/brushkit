@@ -209,7 +209,7 @@ impl<'a> TextChunk<'a> {
             Ok(Payload::Plain(_)) => false,
             Ok(Payload::Zlib(stream)) => {
                 let mut inflated = 0;
-                let result = inflate_with(decoder, stream, "", *budget, |bytes| {
+                let result = inflate_with(decoder, stream, "", *budget, false, |bytes| {
                     inflated += bytes.len()
                 });
                 *budget -= inflated;
@@ -219,16 +219,18 @@ impl<'a> TextChunk<'a> {
         }
     }
 
-    /// The chunk's text up to its first NUL, as libpng hands it to Qt.
-    /// `tEXt` and `zTXt` are Latin-1 and `iTXt` is UTF-8 without a leading
-    /// BOM, as Qt's `QString::fromUtf8` reads them: each byte where UTF-8
-    /// decoding fails becomes U+FFFD.
+    /// The chunk's text up to its first NUL, as libpng hands it to Qt. Only
+    /// the bytes before the NUL count against `limit`. `tEXt` and `zTXt` are
+    /// Latin-1 and `iTXt` is UTF-8 without a leading BOM, as Qt's
+    /// `QString::fromUtf8` reads them: each byte where UTF-8 decoding fails
+    /// becomes U+FFFD.
     fn read(self, what: &str, limit: usize) -> Result<String, KritaError> {
         let bytes = match self
             .payload()
             .map_err(|e| malformed(format!("{what}: {e}")))?
         {
             Payload::Plain(text) => {
+                let text = split_nul(text).map_or(text, |(text, _)| text);
                 if text.len() > limit {
                     return Err(too_large(what, text.len(), limit));
                 }
@@ -236,13 +238,10 @@ impl<'a> TextChunk<'a> {
             }
             Payload::Zlib(stream) => Cow::Owned(inflate(stream, what, limit)?),
         };
-        let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
         let TextChunk::International(_) = self else {
-            return Ok(latin1(&bytes[..end]));
+            return Ok(latin1(&bytes));
         };
-        let mut bytes = bytes.into_owned();
-        bytes.truncate(end);
-        let mut text = String::from_utf8(bytes).unwrap_or_else(|e| {
+        let mut text = String::from_utf8(bytes.into_owned()).unwrap_or_else(|e| {
             let mut text = String::with_capacity(e.as_bytes().len());
             for chunk in e.as_bytes().utf8_chunks() {
                 text.push_str(chunk.valid());
@@ -266,23 +265,26 @@ fn latin1(bytes: &[u8]) -> String {
     bytes.iter().map(|&b| char::from(b)).collect()
 }
 
-/// Inflates a zlib stream and stops past `limit` bytes. The buffer grows only
-/// while the output fits, so it never holds more than `limit` bytes of
-/// capacity when `limit` is a power of two.
+/// Inflates a zlib stream up to its first NUL and stops past `limit` bytes
+/// before it. The buffer grows only while the output fits, so it never holds
+/// more than `limit` bytes of capacity when `limit` is a power of two.
 fn inflate(stream: &[u8], what: &str, limit: usize) -> Result<Vec<u8>, KritaError> {
     let mut out = Vec::new();
     let decoder = &mut ZlibDecoder::new(stream);
-    inflate_with(decoder, stream, what, limit, |bytes| {
+    inflate_with(decoder, stream, what, limit, true, |bytes| {
         out.extend_from_slice(bytes)
     })?;
     Ok(out)
 }
 
+/// Hands `take` the inflated bytes, up to the first NUL when `until_nul`,
+/// and stops past `limit` of them.
 fn inflate_with<'s>(
     decoder: &mut ZlibDecoder<&'s [u8]>,
     stream: &'s [u8],
     what: &str,
     limit: usize,
+    until_nul: bool,
     mut take: impl FnMut(&[u8]),
 ) -> Result<(), KritaError> {
     decoder.reset(stream);
@@ -293,14 +295,16 @@ fn inflate_with<'s>(
         let n = decoder
             .read(&mut chunk[..room])
             .map_err(|e| malformed(format!("{what}: {e}")))?;
-        if n == 0 {
+        let nul = chunk[..n].iter().position(|&b| until_nul && b == 0);
+        let end = nul.unwrap_or(n);
+        if len + end > limit {
+            return Err(too_large(what, len + end, limit));
+        }
+        len += end;
+        take(&chunk[..end]);
+        if n == 0 || nul.is_some() {
             return Ok(());
         }
-        if len + n > limit {
-            return Err(too_large(what, len + n, limit));
-        }
-        len += n;
-        take(&chunk[..n]);
     }
 }
 
