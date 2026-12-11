@@ -64,10 +64,19 @@ pub(super) fn find<'a, const N: usize>(
         }
         let end = 8 + len as usize + 4;
         let data = &rest.get(..end).ok_or_else(truncated)?[8..end - 4];
-        let chunk: fn(&'a [u8]) -> TextChunk<'a> = match &header[4..8] {
-            b"tEXt" => TextChunk::Text,
-            b"zTXt" => TextChunk::Compressed,
-            b"iTXt" => TextChunk::International,
+        // libpng drops a zTXt or iTXt whose keyword has no terminator and a
+        // zTXt whose keyword is over 79 bytes. A tEXt with no terminator is
+        // all keyword and an empty text.
+        let (chunk, split): (fn(&'a [u8]) -> TextChunk<'a>, _) = match &header[4..8] {
+            b"tEXt" => (
+                TextChunk::Text,
+                Some(split_nul(data).unwrap_or((data, &[]))),
+            ),
+            b"zTXt" => (
+                TextChunk::Compressed,
+                split_nul(data).filter(|(keyword, _)| keyword.len() <= 79),
+            ),
+            b"iTXt" => (TextChunk::International, split_nul(data)),
             b"IDAT" | b"IEND" => break,
             _ => {
                 rest = &rest[end..];
@@ -77,8 +86,7 @@ pub(super) fn find<'a, const N: usize>(
         let mut crc = Crc::new();
         crc.update(&rest[4..end - 4]);
         let crc_matches = crc.sum().to_be_bytes() == rest[end - 4..end];
-        // libpng drops a text chunk whose keyword has no terminator.
-        if let Some((keyword, text)) = split_nul(data).filter(|_| crc_matches) {
+        if let Some((keyword, text)) = split.filter(|_| crc_matches) {
             let chunk = chunk(text);
             let mut corrupt = None;
             let mut keep = |text: QtText<'a>| {
