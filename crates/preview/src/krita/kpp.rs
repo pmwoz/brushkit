@@ -5,7 +5,7 @@ use super::brush::{
     is_name, qt_entity, qt_input_after_prolog, qt_reads_after_root, read_brush, BrushDefinition,
     Tip,
 };
-use super::xml::{self, attributes, Text};
+use super::xml::{self, Text};
 use super::{malformed, png_text, too_large, KritaError};
 use base64::alphabet::STANDARD;
 use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
@@ -270,6 +270,9 @@ fn parse_preset(xml: &str, version: KppVersion) -> Result<Parts, KritaError> {
     let (xml, declared) =
         qt_input_after_prolog(xml).ok_or_else(|| malformed("preset XML fails before its root"))?;
     let entity = |name: &str| qt_entity(name, &declared);
+    // Qt keeps the last value of a repeated attribute.
+    let attributes =
+        |e: &BytesStart| xml::attributes(e.attributes().with_checks(false), WHAT, entity);
     let mut reader = Reader::from_str(xml);
     let mut depth = 0usize;
     let mut root = None;
@@ -300,7 +303,7 @@ fn parse_preset(xml: &str, version: KppVersion) -> Result<Parts, KritaError> {
                 if open.is_some() {
                     // Text of a nested element counts toward the open one's.
                 } else if depth == 0 {
-                    root = Some(attributes(e, WHAT, entity)?);
+                    root = Some(attributes(e)?);
                 } else if depth == 1 && element == b"param" {
                     param_count += 1;
                     if param_count > MAX_PRESET_PARAMS {
@@ -310,7 +313,7 @@ fn parse_preset(xml: &str, version: KppVersion) -> Result<Parts, KritaError> {
                             MAX_PRESET_PARAMS,
                         ));
                     }
-                    let mut attrs = attributes(e, WHAT, entity)?;
+                    let mut attrs = attributes(e)?;
                     let name = attrs.remove("name").unwrap_or_default();
                     let bytes = attrs.get("type").map(String::as_str) == Some("bytearray");
                     open = Some((Open::Param { name, bytes }, depth, Text::default()));
@@ -329,11 +332,7 @@ fn parse_preset(xml: &str, version: KppVersion) -> Result<Parts, KritaError> {
                             MAX_PRESET_RESOURCES,
                         ));
                     }
-                    open = Some((
-                        Open::Resource(attributes(e, WHAT, entity)?),
-                        depth,
-                        Text::default(),
-                    ));
+                    open = Some((Open::Resource(attributes(e)?), depth, Text::default()));
                 }
                 if matches!(event, Event::Start(_)) {
                     depth += 1;

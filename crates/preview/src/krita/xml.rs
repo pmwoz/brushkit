@@ -5,7 +5,8 @@
 
 use super::{malformed, KritaError};
 use quick_xml::escape::resolve_predefined_entity;
-use quick_xml::events::{BytesRef, BytesStart, Event};
+use quick_xml::events::attributes::Attributes;
+use quick_xml::events::{BytesRef, Event};
 use std::collections::BTreeMap;
 
 pub(super) fn error(what: &str, e: impl std::fmt::Display) -> KritaError {
@@ -25,23 +26,21 @@ pub(super) fn name(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }
 
-/// An element's attributes by qualified name, their values unescaped. A
-/// repeated attribute fails.
+/// An element's attributes by qualified name, their values unescaped.
 pub(super) fn attributes(
-    element: &BytesStart,
+    attributes: &mut Attributes,
     what: &str,
     entity: impl Fn(&str) -> Option<&'static str>,
 ) -> Result<BTreeMap<String, String>, KritaError> {
-    element
-        .attributes()
-        .map(|attribute| {
-            let attribute = attribute.map_err(|e| error(what, e))?;
-            let value = attribute
-                .unescape_value_with(&entity)
-                .map_err(|e| error(what, e))?;
-            Ok((name(attribute.key.as_ref()), value.into_owned()))
-        })
-        .collect()
+    let mut values = BTreeMap::new();
+    for attribute in attributes {
+        let attribute = attribute.map_err(|e| error(what, e))?;
+        let value = attribute
+            .unescape_value_with(&entity)
+            .map_err(|e| error(what, e))?;
+        values.insert(name(attribute.key.as_ref()), value.into_owned());
+    }
+    Ok(values)
 }
 
 /// The text a reference stands for: a character reference or one of the five
