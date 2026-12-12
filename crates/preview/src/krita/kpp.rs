@@ -2236,6 +2236,18 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn a_dtd_default_cannot_supply_paintopid() {
+        const DTD: &str = r#"<!DOCTYPE Preset [<!ATTLIST Preset paintopid CDATA "paintbrush">]>"#;
+        let preset = |root: &str| parse_kpp(&kpp("5.0", &format!("{DTD}{root}")));
+        assert!(matches!(
+            preset(r#"<Preset name="P"/>"#),
+            Err(KritaError::Malformed(_))
+        ));
+        let explicit = preset(r#"<Preset name="P" paintopid="paintbrush"/>"#).unwrap();
+        assert_eq!(explicit.paintop_id, "paintbrush");
+    }
+
+    #[test]
     fn counts_are_capped() {
         let params = "<param name=\"a\"/>".repeat(MAX_PRESET_PARAMS + 1);
         let resources = "<resource>AA==</resource>".repeat(MAX_PRESET_RESOURCES + 1);
