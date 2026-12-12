@@ -4,7 +4,7 @@
 mod common;
 
 use brushkit_preview::krita::{
-    Bundle, BundleResource, KritaError, Preset, TipSource, MAX_MANIFEST_BYTES,
+    Bundle, BundleResource, KritaError, Preset, TipSource, MAX_MANIFEST_BYTES, MAX_META_BYTES,
 };
 use common::{declare_size, gray_png, kpp_file, zip_with};
 
@@ -498,5 +498,203 @@ fn content_after_a_manifest_or_meta_root_fails_as_qdom_fails_it() {
                 assert_eq!(with(text), Ok(()));
             }
         }
+    }
+}
+
+fn bundle_with_xml(manifest: &[u8], meta: &[u8]) -> Vec<u8> {
+    zip_with(&[
+        ("META-INF/manifest.xml", manifest),
+        ("meta.xml", meta),
+        ("brushes/a", b"a".as_slice()),
+    ])
+}
+
+/// Qt 5.15.7 reads the manifest with namespace processing and meta without it.
+#[test]
+fn invalid_utf_8_in_a_manifest_or_meta_reads_as_u_fffd_as_qdom_reads_it() {
+    let root = br#"<m:manifest xmlns:m="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0""#;
+    let empty_manifest = [root.as_slice(), b"/>"].concat();
+    let manifest = |md5: &[u8]| {
+        let entry = br#"><m:file-entry m:media-type="brushes" m:full-path="brushes/a" m:md5sum="x"#;
+        [root.as_slice(), entry, md5, br#"y"/></m:manifest>"#].concat()
+    };
+    let meta = |title: &[u8]| {
+        [
+            b"<meta:meta><dc:title>x".as_slice(),
+            title,
+            b"y</dc:title></meta:meta>",
+        ]
+        .concat()
+    };
+    let plain_meta = meta(b"");
+    let open = |manifest: &[u8], meta: &[u8]| {
+        Bundle::open(&bundle_with_xml(manifest, meta)).map(|b| {
+            let md5: Vec<_> = b.resources().iter().map(|r| r.md5.clone()).collect();
+            (md5, b.meta().clone())
+        })
+    };
+    let md5 = |manifest: &[u8]| open(manifest, &plain_meta).unwrap().0;
+    let title = |meta: &[u8]| open(&empty_manifest, meta).unwrap().1.elements["dc:title"].clone();
+    for (bytes, read) in [
+        (b"\xff".as_slice(), "x\u{fffd}y"),
+        (b"\xe2\x82", "x\u{fffd}\u{fffd}y"),
+        ("é".as_bytes(), "xéy"),
+    ] {
+        assert_eq!(md5(&manifest(bytes)), [read]);
+        assert_eq!(title(&meta(bytes)), read);
+    }
+    let invalid = meta(b"\xff");
+    for prolog in [
+        &b"\xef\xbb\xbf"[..],
+        br#"<?xml version="1.0" encoding="UTF-8"?>"#,
+        b"<!--\xff-->",
+        b"<?target \xff?>",
+    ] {
+        assert_eq!(title(&[prolog, &invalid].concat()), "x\u{fffd}y");
+    }
+    // E2 ends the first 1,024-byte block Qt reads, and 82 starts the second.
+    let spaces = " ".repeat(1023 - b"<meta:meta><dc:title>x".len());
+    assert_eq!(
+        title(&meta(&[spaces.as_bytes(), b"\xe2\x82"].concat())),
+        format!("x{spaces}\u{fffd}\u{fffd}y")
+    );
+    let user_defined =
+        b"<meta:meta><meta:meta-userdefined meta:name=\"x\xffy\" meta:value=\"a\"/></meta:meta>";
+    assert_eq!(
+        open(&empty_manifest, user_defined).unwrap().1.user_defined,
+        [("x\u{fffd}y".to_string(), "a".to_string())]
+    );
+    for end in ["\u{fffe}", "\u{ffff}"] {
+        let suffix = [end.as_bytes(), b"\xff"].concat();
+        assert!(md5(&[empty_manifest.as_slice(), &suffix].concat()).is_empty());
+        assert_eq!(title(&[plain_meta.as_slice(), &suffix].concat()), "xy");
+    }
+    let mut padded = plain_meta.clone();
+    padded.resize(1024, b' ');
+    assert_eq!(
+        title(&[padded.as_slice(), b"\xef\xbb\xbf<!--\xff-->"].concat()),
+        "xy"
+    );
+    let mut padded_invalid = invalid.clone();
+    padded_invalid.resize(1024, b' ');
+    let latin1 = br#"<?xml version="1.0" encoding="ISO-8859-1"?>"#.as_slice();
+    for (manifest, meta) in [
+        (
+            empty_manifest.clone(),
+            [plain_meta.as_slice(), b"\xff"].concat(),
+        ),
+        (empty_manifest.clone(), [invalid.as_slice(), b"x"].concat()),
+        (
+            empty_manifest.clone(),
+            [padded_invalid.as_slice(), b"\xef\xbb\xbf"].concat(),
+        ),
+        (empty_manifest.clone(), meta(b"\xff\xef\xbf\xbe")),
+        // Qt reads these two as Latin-1. brushkit reads UTF-8 only (#377).
+        ([latin1, &manifest(b"\xe9")].concat(), plain_meta.clone()),
+        (empty_manifest.clone(), [latin1, &meta(b"\xe9")].concat()),
+    ] {
+        assert!(
+            matches!(open(&manifest, &meta), Err(KritaError::Malformed(_))),
+            "{:?} {:?}",
+            String::from_utf8_lossy(&manifest),
+            String::from_utf8_lossy(&meta)
+        );
+    }
+}
+
+#[test]
+fn invalid_utf_8_in_xml_names_or_before_the_root_fails() {
+    let manifest = br#"<m:manifest xmlns:m="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0"/>"#;
+    let meta = b"<meta:meta/>";
+    let rejects = |manifest: &[u8], meta: &[u8]| {
+        let bytes = bundle_with_xml(manifest, meta);
+        assert!(
+            matches!(Bundle::open(&bytes), Err(KritaError::Malformed(_))),
+            "{manifest:?} {meta:?}"
+        );
+    };
+    rejects(&[b"\xff".as_slice(), manifest].concat(), meta);
+    for bad in [
+        b"\xff<meta:meta/>".as_slice(),
+        b"<?ta\xffrget d?><meta:meta/>",
+        b"<meta:meta><dc:ti\xfftle/></meta:meta>",
+        b"<meta:meta><meta:meta-userdefined meta:na\xffme=\"tag\" meta:value=\"a\"/></meta:meta>",
+    ] {
+        rejects(manifest, bad);
+    }
+    for attribute in [b"m:md5\xffsum=\"x\"".as_slice(), b"m:md5sum=\"x\xff<y\""] {
+        let bad = [
+            &manifest[..manifest.len() - 2],
+            br#"><m:file-entry m:media-type="brushes" m:full-path="brushes/a" "#,
+            attribute,
+            b"/></m:manifest>",
+        ]
+        .concat();
+        rejects(&bad, meta);
+    }
+}
+
+#[test]
+fn the_decoded_size_limit_counts_only_text_before_the_xml_end_marker() {
+    let manifest = manifest(&[]);
+    let open = |meta: &[u8]| Bundle::open(&bundle_with_xml(manifest.as_bytes(), meta)).map(|_| ());
+    let bytes = vec![0xff; MAX_META_BYTES / 3 + 1];
+    let inside = [b"<meta:meta><!--".as_slice(), &bytes, b"--></meta:meta>"].concat();
+    assert!(matches!(open(&inside), Err(KritaError::TooLarge { .. })));
+    let after = ["<meta:meta/>\u{fffe}".as_bytes(), &bytes].concat();
+    assert_eq!(open(&after), Ok(()));
+}
+
+/// Each expected result comes from Qt 5.15.7's `QDomDocument::setContent` on
+/// the same `meta.xml`, read from a file without namespace processing, as
+/// Krita 5 reads it.
+#[test]
+fn a_repeated_user_defined_attribute_keeps_its_last_value_as_qdom_reads_it() {
+    let open = |attributes: &str| {
+        let meta = format!("<meta:meta><meta:meta-userdefined {attributes}/></meta:meta>");
+        Bundle::open(&bundle_with_xml(manifest(&[]).as_bytes(), meta.as_bytes()))
+            .map(|b| b.meta().user_defined.clone())
+    };
+    for (attributes, name) in [
+        (r#"meta:name="tag" meta:value="a""#, "tag"),
+        (
+            r#"meta:name="tag" meta:name="other" meta:value="a""#,
+            "other",
+        ),
+        (
+            r#"meta:name="tag"meta:name="other" meta:value="a""#,
+            "other",
+        ),
+        (
+            "meta:name = \"tag\"\nmeta:name = 'other' meta:value=\"a\"",
+            "other",
+        ),
+        (r#"meta:name="tag" meta:value="ink" meta:value="a""#, "tag"),
+        (
+            r#"meta:name="tag" meta:name="a&lt;b" meta:value="a""#,
+            "a<b",
+        ),
+    ] {
+        assert_eq!(
+            open(attributes).unwrap(),
+            [(name.to_string(), "a".to_string())],
+            "{attributes}"
+        );
+    }
+    for attributes in [
+        r#"meta:name="tag" meta:name="other"/meta:value="a""#,
+        r#"meta:name/="tag" meta:name/="other" meta:value="a""#,
+        r#"meta:name="tag" meta:name=other meta:value="a""#,
+        r#"meta:name="tag" meta:name meta:value="a""#,
+        r#"meta:name="tag" meta:name="other meta:value="a""#,
+        r#"meta:name="a&b" meta:name="other" meta:value="a""#,
+        r#"meta:name="a<b" meta:name="other" meta:value="a""#,
+        r#"meta:name="tag" meta:name="a<b" meta:value="a""#,
+        r#"meta:name="a<b" meta:value="a""#,
+    ] {
+        assert!(
+            matches!(open(attributes), Err(KritaError::Malformed(_))),
+            "{attributes}"
+        );
     }
 }

@@ -1,16 +1,17 @@
 //! Krita resource bundles, `.bundle`: a zip with a manifest of its resources.
 
-use super::brush::qt_reads_after_root;
+use super::brush::{is_name, qt_reads_after_root};
 use super::kpp::{self, KppPreset, Resource};
 use super::mypaint::{self, MyPaintPreset};
 use super::xml::{self, attributes, Text};
-use super::{malformed, KritaError};
+use super::{malformed, too_large, KritaError};
 use crate::procreate::{Zip, ZipReadError, MAX_ENTRY_BYTES};
 use quick_xml::escape::resolve_predefined_entity;
 use quick_xml::events::Event;
 use quick_xml::name::{Namespace, ResolveResult};
 use quick_xml::reader::NsReader;
 use quick_xml::Reader;
+use std::char::REPLACEMENT_CHARACTER;
 use std::collections::{BTreeMap, HashMap};
 
 /// The most bytes of a bundle's `META-INF/manifest.xml`. The largest of 9 real
@@ -88,16 +89,21 @@ impl<'a> Bundle<'a> {
     /// Opens a bundle: the zip, `META-INF/manifest.xml` and `meta.xml`, which
     /// Krita requires. The zip opens with the guards of [`Zip::open`].
     ///
+    /// Both XML members are read as UTF-8. Each invalid byte becomes U+FFFD
+    /// and the decoded text must fit the member's size limit. If a member
+    /// declares another encoding, invalid UTF-8 fails the read instead.
+    /// Text in that encoding may read differently from Krita.
+    ///
     /// The resource list follows Krita's: a manifest entry without a
     /// `full-path`, `media-type` or `md5sum` is skipped, an entry whose member
     /// the zip lacks is dropped, and of two entries with one type and path
     /// the last wins.
     pub fn open(bytes: &'a [u8]) -> Result<Self, KritaError> {
         let mut zip = Zip::open(bytes).map_err(KritaError::Malformed)?;
-        let manifest = read_required(&mut zip, MANIFEST, MAX_MANIFEST_BYTES)?;
+        let manifest = read_text(&mut zip, MANIFEST, MAX_MANIFEST_BYTES)?;
         let mut resources = parse_manifest(&manifest)?;
         resources.retain(|resource| zip.contains(&resource.path));
-        let meta = parse_meta(&read_required(&mut zip, META, MAX_META_BYTES)?)?;
+        let meta = parse_meta(&read_text(&mut zip, META, MAX_META_BYTES)?)?;
         Ok(Bundle {
             zip,
             resources,
@@ -230,28 +236,57 @@ fn read_required(zip: &mut Zip, path: &str, limit: usize) -> Result<Vec<u8>, Kri
     read(zip, path, limit)
 }
 
-/// Qt cuts only a text it decodes as UTF-8.
-fn qdom_text<'b>(bytes: &'b [u8], what: &str) -> Result<&'b str, KritaError> {
-    let text = std::str::from_utf8(bytes).map_err(|e| xml::error(what, e))?;
-    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-    Ok(if declares_other_encoding(text) {
-        text
-    } else {
-        xml::qt_input(text)
-    })
+/// Qt ends the document at U+FFFE or U+FFFF. Each invalid byte before that
+/// point gets its own U+FFFD here, even across device read boundaries (#396).
+fn read_text(zip: &mut Zip, path: &str, limit: usize) -> Result<String, KritaError> {
+    let bytes = read_required(zip, path, limit)?;
+    let other_encoding = declares_other_encoding(&bytes);
+    let invalid = match String::from_utf8(bytes) {
+        Ok(mut text) => {
+            if !other_encoding {
+                text.truncate(xml::qt_input(&text).len());
+            }
+            return Ok(text);
+        }
+        Err(e) if other_encoding => return Err(xml::error(path, e.utf8_error())),
+        Err(e) => e,
+    };
+    let bytes = invalid.as_bytes();
+    let (mut valid_bytes, mut replacements) = (0, 0);
+    for chunk in bytes.utf8_chunks() {
+        let n = xml::qt_input(chunk.valid()).len();
+        valid_bytes += n;
+        if n < chunk.valid().len() {
+            break;
+        }
+        replacements += chunk.invalid().len();
+    }
+    let len = valid_bytes + replacements * REPLACEMENT_CHARACTER.len_utf8();
+    if len > limit {
+        return Err(too_large(path, len, limit));
+    }
+    let mut text = String::with_capacity(len);
+    for chunk in bytes[..valid_bytes + replacements].utf8_chunks() {
+        text.push_str(chunk.valid());
+        text.extend(std::iter::repeat_n(
+            REPLACEMENT_CHARACTER,
+            chunk.invalid().len(),
+        ));
+    }
+    Ok(text)
 }
 
 /// A member that declares another encoding is not checked, because brushkit
 /// does not decode it as Qt does (#377).
-fn after_root(bytes: &[u8], text: &str, root_end: u64, what: &str) -> Result<(), KritaError> {
-    if declares_other_encoding(text) {
+fn after_root(member: &str, text: &str, root_end: u64, what: &str) -> Result<(), KritaError> {
+    if declares_other_encoding(member.as_bytes()) {
         return Ok(());
     }
     let rest = &text[root_end as usize..];
-    let start = rest.as_ptr() as usize - bytes.as_ptr() as usize;
+    let start = member.len() - rest.len();
     let rest: String = rest
         .char_indices()
-        .filter(|&(i, c)| !(c == '\u{feff}' && qt_drops_feff_at(bytes, start + i)))
+        .filter(|&(i, c)| !(c == '\u{feff}' && qt_drops_feff_at(member.as_bytes(), start + i)))
         .map(|(_, c)| c)
         .collect();
     match qt_reads_after_root(&rest) {
@@ -268,19 +303,51 @@ fn qt_drops_feff_at(bytes: &[u8], offset: usize) -> bool {
     end >= 1024 && end % 1024 <= 2 && bytes[..offset].is_ascii()
 }
 
-fn declares_other_encoding(text: &str) -> bool {
-    let Ok(Event::Decl(decl)) = Reader::from_str(text).read_event() else {
+fn declares_other_encoding(bytes: &[u8]) -> bool {
+    let Ok(Event::Decl(decl)) = Reader::from_reader(bytes).read_event() else {
         return false;
     };
     decl.encoding()
         .is_some_and(|name| !name.is_ok_and(|name| name.eq_ignore_ascii_case(b"utf-8")))
 }
 
+fn check_markup(event: &Event, before_root: bool, what: &str) -> Result<(), KritaError> {
+    let check_name = |name: &[u8]| {
+        if std::str::from_utf8(name).is_ok_and(is_name) {
+            Ok(())
+        } else {
+            Err(malformed(format!("{what} has an invalid name")))
+        }
+    };
+    match event {
+        Event::Start(e) | Event::Empty(e) => {
+            check_name(e.name().as_ref())?;
+            for attribute in e.attributes().with_checks(false) {
+                let attribute = attribute.map_err(|e| xml::error(what, e))?;
+                check_name(attribute.key.as_ref())?;
+                if attribute.value.contains(&b'<') {
+                    return Err(malformed(format!(
+                        "{what} attribute contains a literal '<'"
+                    )));
+                }
+            }
+        }
+        Event::PI(pi) => {
+            check_name(pi.target().split(|&b| b == b'?').next().unwrap_or_default())?;
+        }
+        Event::Text(t) if before_root && !t.iter().all(u8::is_ascii_whitespace) => {
+            return Err(malformed(format!("{what} has text before its root")));
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
 /// Reads the manifest as Krita does, with namespaces: the root must be
 /// `manifest` in the OpenDocument manifest namespace, and each `file-entry`
 /// child in that namespace is an entry, its attributes in that namespace too.
-fn parse_manifest(bytes: &[u8]) -> Result<Vec<BundleResource>, KritaError> {
-    let text = qdom_text(bytes, MANIFEST)?;
+fn parse_manifest(member: &str) -> Result<Vec<BundleResource>, KritaError> {
+    let text = member.strip_prefix('\u{feff}').unwrap_or(member);
     let mut reader = NsReader::from_str(text);
     let mut entries: Vec<BundleResource> = Vec::new();
     let mut index = HashMap::new();
@@ -295,6 +362,7 @@ fn parse_manifest(bytes: &[u8]) -> Result<Vec<BundleResource>, KritaError> {
         let (namespace, event) = reader
             .read_resolved_event()
             .map_err(|e| xml::error(MANIFEST, e))?;
+        check_markup(&event, !root, MANIFEST)?;
         let in_manifest =
             matches!(namespace, ResolveResult::Bound(Namespace(ns)) if ns == MANIFEST_NS);
         if let Some(text) = &mut tag {
@@ -352,7 +420,7 @@ fn parse_manifest(bytes: &[u8]) -> Result<Vec<BundleResource>, KritaError> {
             }
         }
         if depth == 0 && root {
-            after_root(bytes, text, reader.buffer_position(), MANIFEST)?;
+            after_root(member, text, reader.buffer_position(), MANIFEST)?;
             break;
         }
     }
@@ -399,8 +467,8 @@ fn file_entry(
 
 /// Reads `meta.xml` as Krita does, by qualified tag names: Krita bundles
 /// before 5 declare no namespaces.
-fn parse_meta(bytes: &[u8]) -> Result<BundleMeta, KritaError> {
-    let text = qdom_text(bytes, META)?;
+fn parse_meta(member: &str) -> Result<BundleMeta, KritaError> {
+    let text = member.strip_prefix('\u{feff}').unwrap_or(member);
     let mut reader = Reader::from_str(text);
     let mut meta = BundleMeta::default();
     let mut depth = 0usize;
@@ -408,6 +476,7 @@ fn parse_meta(bytes: &[u8]) -> Result<BundleMeta, KritaError> {
     let mut open: Option<(String, Text)> = None;
     loop {
         let event = reader.read_event().map_err(|e| xml::error(META, e))?;
+        check_markup(&event, !root, META)?;
         if let Some((_, text)) = &mut open {
             text.push(&event, META)?;
         }
@@ -417,8 +486,12 @@ fn parse_meta(bytes: &[u8]) -> Result<BundleMeta, KritaError> {
                     0 if e.name().as_ref() == b"meta:meta" => root = true,
                     0 => return Err(malformed(format!("{META} root is not meta:meta"))),
                     1 if e.name().as_ref() == b"meta:meta-userdefined" => {
-                        let mut attrs =
-                            attributes(&mut e.attributes(), META, resolve_predefined_entity)?;
+                        // Qt keeps the last value of a repeated attribute.
+                        let mut attrs = attributes(
+                            e.attributes().with_checks(false),
+                            META,
+                            resolve_predefined_entity,
+                        )?;
                         meta.user_defined.push((
                             attrs.remove("meta:name").unwrap_or_default(),
                             attrs.remove("meta:value").unwrap_or_default(),
@@ -444,7 +517,7 @@ fn parse_meta(bytes: &[u8]) -> Result<BundleMeta, KritaError> {
             }
         }
         if depth == 0 && root {
-            after_root(bytes, text, reader.buffer_position(), META)?;
+            after_root(member, text, reader.buffer_position(), META)?;
             break;
         }
     }
