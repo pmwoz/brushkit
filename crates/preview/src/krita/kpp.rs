@@ -980,6 +980,22 @@ pub(super) mod tests {
         let limit = MAX_PRESET_XML_BYTES >> 20;
         assert!(brush(limit).is_ok());
         assert!(matches!(brush(limit + 1), Err(KritaError::Malformed(_))));
+
+        let general = |replacement: &str, tail: &str| {
+            brush_both_ways(&format!(
+                r#"<!DOCTYPE x [<!ENTITY % a "{replacement}"><!ENTITY b "{}{tail}">]>{TIP}"#,
+                "%a;amp;".repeat(limit + 1)
+            ))
+        };
+        let text = "x".repeat((1 << 20) - 1);
+        assert!(general(&format!("{text}&amp;"), "").is_ok());
+        assert!(general(&format!("&#38;{text}"), "").is_ok());
+        let open = format!("{text}&#38;");
+        assert!(general(&open, "").is_ok());
+        assert!(matches!(
+            general(&open, "%a;"),
+            Err(KritaError::Malformed(_))
+        ));
     }
 
     #[test]
@@ -1434,6 +1450,19 @@ pub(super) mod tests {
             r#"<!ENTITY f SYSTEM "x" NDATA 7>"#,
             r#"<!ENTITY f PUBLIC "p">"#,
             r#"<!ENTITY % a SYSTEM "none" NDATA n>"#,
+            r#"<!ENTITY % a "&#38;"><!ENTITY b "%a;">"#,
+            r#"<!ENTITY % a "&#38;"><!ENTITY % d "<!ENTITY f '%a;'>"> %d;"#,
+            "<!ENTITY f ok >",
+            r#"<!ENTITY % a "<!ENTITY f"><!ENTITY % d "%a; ok -->"> %d;"#,
+            r#"<!ENTITY f "&">"#,
+            r#"<!ENTITY % f "a > b & c">"#,
+            r#"<!ENTITY % a "&#38;#x"><!ENTITY e "%a;;">"#,
+            r#"<!ENTITY % a "&#38;foo"><!ENTITY b "%a;">"#,
+            r#"<!ENTITY % a "amp;"><!ENTITY b "&%a;">"#,
+            r#"<!ENTITY % a "&#38;"><!ENTITY b "%a;%u;amp;">"#,
+            r#"<!ENTITY % a "&#38;"><!ENTITY b "%a;&#97;mp;">"#,
+            r#"<!ENTITY % a "&#38;&#34;"><!ENTITY b "%a;">"#,
+            r#"<!ENTITY % a "&#38;"><!ENTITY b "%a;1;">"#,
         ] {
             assert!(
                 matches!(read(subset), Err(KritaError::Malformed(_))),
@@ -1469,6 +1498,14 @@ pub(super) mod tests {
             "<!ENTITY f SYSTEM\n \t\"a%20b\">",
             r#"<!ENTITY f SYSTEM "x" NDATA f >"#,
             r#"<!ENTITY f PUBLIC "p" "s" NDATA n>"#,
+            r#"<!ENTITY % a "&#38;"><!ENTITY b "%a;amp;">"#,
+            r#"<!ENTITY % a "&#38;"><!ENTITY b "ok">"#,
+            r#"<!ENTITY f SYSTEM "x">"#,
+            r#"<!ENTITY % a "&#38;#"><!ENTITY b "%a;65;">"#,
+            r#"<!ENTITY % a "&#38;#x"><!ENTITY e "%a;65;">"#,
+            r#"<!ENTITY % a "&#38;"><!ENTITY b "%a;#34;v%a;#34;">"#,
+            r#"<!ENTITY % a "&#38;"><!ENTITY % d "<!ENTITY f '%a;amp;'>"> %d;"#,
+            r#"<!ENTITY % a "x"><!ENTITY % a "&#38;"><!ENTITY b "%a;">"#,
         ] {
             assert_eq!(read(subset).unwrap().name, "P", "{subset:?}");
         }

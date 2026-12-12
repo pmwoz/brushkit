@@ -148,7 +148,7 @@ enum Entity {
     ExternalParameter,
     Parameter {
         text: Rc<str>,
-        has_percent: bool,
+        general: GeneralReplacement,
         scanned: Option<ParameterScan>,
     },
     UnsupportedParameter,
@@ -181,35 +181,50 @@ impl Declared {
 
     /// Qt reads a literal `%name;` now, even when its replacement starts
     /// another reference that ends in the enclosing value. A percent from
-    /// `&#37;` takes effect only when the declared entity is used.
+    /// `&#37;` takes effect only when the declared entity is used, and so
+    /// does an ampersand from `&#38;`.
     fn entity_value<'a>(&mut self, value: &'a str, parameter: bool) -> Option<Cow<'a, str>> {
         if !value.contains('%') {
-            return Some(Cow::Borrowed(value));
+            return first_bad_reference(value)
+                .is_none()
+                .then_some(Cow::Borrowed(value));
         }
         let mut pending = vec![value];
         let mut result = String::new();
+        let mut reference = Reference::Complete;
         while let Some(input) = pending.pop() {
-            let reference = input.split_once('%');
+            let Some(part) = input.split_inclusive('%').next() else {
+                continue;
+            };
+            reference = reference.read(part)?;
+            let prefix = part.strip_suffix('%');
             if parameter {
-                let literal = reference.map_or(input, |(part, _)| part);
                 append_literal(
                     &mut result,
-                    literal,
+                    prefix.unwrap_or(part),
                     !pending.is_empty(),
                     &mut self.parameter_bytes,
                 )?;
             }
-            let Some((_, rest)) = reference else {
+            if prefix.is_none() {
                 continue;
-            };
-            let name = parameter_name(rest, &mut pending)?;
-            let Some(Entity::Parameter {
-                text, has_percent, ..
-            }) = self.names.get(name.as_ref())
+            }
+            let name = parameter_name(&input[part.len()..], &mut pending)?;
+            let Some(Entity::Parameter { text, general, .. }) = self.names.get(name.as_ref())
             else {
                 continue;
             };
-            if text.is_empty() || (!parameter && !has_percent) {
+            if !parameter {
+                match general {
+                    GeneralReplacement::Expand => {}
+                    GeneralReplacement::Invalid => return None,
+                    GeneralReplacement::EndsWith(end) => {
+                        reference = *end;
+                        continue;
+                    }
+                }
+            }
+            if text.is_empty() {
                 continue;
             }
             if pending.len() > usize::from(self.internal_parameters)
@@ -220,7 +235,60 @@ impl Declared {
             self.parameter_bytes += text.len();
             pending.push(text);
         }
-        Some(Cow::Owned(result))
+        (reference == Reference::Complete).then_some(Cow::Owned(result))
+    }
+}
+
+enum GeneralReplacement {
+    Expand,
+    Invalid,
+    EndsWith(Reference),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reference {
+    Complete,
+    Ampersand,
+    Name,
+    Hash,
+    Hex,
+    Number { value: u32, radix: u32 },
+}
+
+impl Reference {
+    fn read(mut self, mut text: &str) -> Option<Self> {
+        use Reference::*;
+        while !text.is_empty() {
+            if self == Complete {
+                let Some(i) = first_bad_reference(text) else {
+                    return Some(Complete);
+                };
+                text = &text[i + 1..];
+                self = Ampersand;
+                continue;
+            }
+            let c = text.chars().next()?;
+            text = &text[c.len_utf8()..];
+            self = match (self, c) {
+                (Name | Number { .. }, ';') => Complete,
+                (Ampersand, '#') => Hash,
+                (Ampersand | Name, _) if name_char(c, self == Ampersand) => Name,
+                (Hash, 'x') => Hex,
+                (Hash | Hex, _) => {
+                    let radix = if self == Hex { 16 } else { 10 };
+                    Number {
+                        value: c.to_digit(radix)?,
+                        radix,
+                    }
+                }
+                (Number { value, radix }, _) => Number {
+                    value: value.checked_mul(radix)?.checked_add(c.to_digit(radix)?)?,
+                    radix,
+                },
+                _ => return None,
+            };
+        }
+        Some(self)
     }
 }
 
@@ -605,7 +673,13 @@ impl<'a> Scan<'a> {
                 self.declared.internal_parameters += 1;
                 let text = replacement_text(v);
                 Entity::Parameter {
-                    has_percent: text.contains('%'),
+                    general: if text.contains('%') {
+                        GeneralReplacement::Expand
+                    } else {
+                        Reference::Complete
+                            .read(&text)
+                            .map_or(GeneralReplacement::Invalid, GeneralReplacement::EndsWith)
+                    },
                     text,
                     scanned: None,
                 }
@@ -801,25 +875,24 @@ impl<'a> Scan<'a> {
 /// Qt 5's XML reader. Qt reads UTF-16 code units, so a character past U+FFFF
 /// is no name character.
 fn name_len(text: &str) -> usize {
-    use GeneralCategory::*;
     text.char_indices()
-        .find(|&(i, c)| {
-            let (starts, continues) = match c {
-                'a'..='z' | 'A'..='Z' | '_' | ':' => (true, true),
-                '0'..='9' | '-' | '.' => (false, true),
-                '\0'..='\x7f' | '\u{10000}'.. => (false, false),
-                _ => match get_general_category(c) {
-                    UppercaseLetter | LowercaseLetter | TitlecaseLetter | ModifierLetter
-                    | OtherLetter | LetterNumber => (true, true),
-                    DecimalNumber | OtherNumber | NonspacingMark | SpacingMark | EnclosingMark => {
-                        (false, true)
-                    }
-                    _ => (false, false),
-                },
-            };
-            !(starts || i > 0 && continues)
-        })
+        .find(|&(i, c)| !name_char(c, i == 0))
         .map_or(text.len(), |(i, _)| i)
+}
+
+fn name_char(c: char, first: bool) -> bool {
+    use GeneralCategory::*;
+    match c {
+        'a'..='z' | 'A'..='Z' | '_' | ':' => true,
+        '0'..='9' | '-' | '.' => !first,
+        '\0'..='\x7f' | '\u{10000}'.. => false,
+        _ => match get_general_category(c) {
+            UppercaseLetter | LowercaseLetter | TitlecaseLetter | ModifierLetter | OtherLetter
+            | LetterNumber => true,
+            DecimalNumber | OtherNumber | NonspacingMark | SpacingMark | EnclosingMark => !first,
+            _ => false,
+        },
+    }
 }
 
 pub(super) fn is_name(text: &str) -> bool {
