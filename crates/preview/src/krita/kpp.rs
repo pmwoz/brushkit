@@ -393,7 +393,7 @@ fn parse_preset(xml: &str, version: KppVersion) -> Result<Parts, KritaError> {
                     params.insert(name, value);
                 }
                 Open::Resource(mut attrs) => resources.push(Resource {
-                    bytes: base64(&text, "embedded resource")?,
+                    bytes: resource_base64(text)?,
                     resource_type: attrs.remove("type").unwrap_or_default(),
                     name: attrs.remove("name").unwrap_or_default(),
                     file_name: attrs.remove("filename").unwrap_or_default(),
@@ -491,21 +491,16 @@ fn qt_base64(text: &str) -> Vec<u8> {
     bytes
 }
 
-/// Decodes base64 as Qt's lenient decoder does for well-formed input: ASCII
-/// whitespace is skipped and padding is optional. Other stray bytes fail.
-fn base64(text: &str, what: &str) -> Result<Vec<u8>, KritaError> {
+fn resource_base64(text: String) -> Result<Vec<u8>, KritaError> {
     const ENGINE: GeneralPurpose = GeneralPurpose::new(
         &STANDARD,
         GeneralPurposeConfig::new().with_decode_padding_mode(DecodePaddingMode::Indifferent),
     );
-    let compact: Cow<str> = if text.bytes().any(|b| b.is_ascii_whitespace()) {
-        text.chars().filter(|c| !c.is_ascii_whitespace()).collect()
-    } else {
-        text.into()
-    };
+    let mut compact = text.into_bytes();
+    compact.retain(|&b| b != 0 && !b.is_ascii_whitespace());
     ENGINE
-        .decode(compact.as_bytes())
-        .map_err(|e| malformed(format!("{what} is not base64: {e}")))
+        .decode(compact)
+        .map_err(|e| malformed(format!("embedded resource is not base64: {e}")))
 }
 
 #[cfg(test)]
@@ -2201,6 +2196,18 @@ pub(super) mod tests {
         }
         let prolog = read_itxt_preset("<!DOCTYPE Preset>", "").unwrap();
         assert_eq!(prolog.name, "P");
+    }
+
+    #[test]
+    fn embedded_resource_base64_skips_nul() {
+        for value in ["YQ&#0;==", "YQ==", "Y&#0;Q=="] {
+            let inside = format!(
+                r#"<param name="a" type="string">t</param><resources><resource type="brushes" name="n" filename="f" md5sum="">{value}</resource></resources>"#
+            );
+            let resources = read_itxt_preset("", &inside).unwrap().resources;
+            assert_eq!(resources.len(), 1, "{value:?}");
+            assert_eq!(resources[0].bytes, b"a", "{value:?}");
+        }
     }
 
     #[test]
