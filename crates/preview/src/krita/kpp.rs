@@ -1280,7 +1280,7 @@ pub(super) mod tests {
     /// internal subset of the first list and reads it after the others, once
     /// `QImageReader::text` returns them.
     #[test]
-    fn a_percent_sign_in_the_internal_subset_fails_where_qdom_fails_it() {
+    fn entity_declarations_in_the_internal_subset_fail_where_qdom_fails_them() {
         let read = |subset: &str| read_itxt_preset(&format!("<!DOCTYPE Preset [{subset}]>"), "");
         for subset in [
             r#"<!ENTITY %n; "v">"#,
@@ -1291,9 +1291,17 @@ pub(super) mod tests {
             r#"<!ENTITY % 1d "v">"#,
             r#"<!ENTITY % ; "v">"#,
             "<!ENTITY % >",
+            r#"<!ENTITY e"v">"#,
+            r#"<!ENTITY e;"v">"#,
+            "<!ENTITY e>",
             r#"<!ENTITY % a "<!ENTITY % b 'x'>">"#,
             r#"<!ENTITY e "20%">"#,
             "<!ENTITY e '%a'>",
+            r#"<!ENTITY % a "&#37;"><!ENTITY b "%a;">"#,
+            r#"<!ENTITY % a "&#37;c"><!ENTITY b "%a;">"#,
+            r#"<!ENTITY % a "&#37;"><!ENTITY % a "v"><!ENTITY b "%a;">"#,
+            r#"<!ENTITY % a "&#37;"><!ENTITY % b "%a;">"#,
+            r#"<!ENTITY % a "<!-- &#37; -->"> %a; <!ENTITY b "%a;">"#,
             "<!ATTLIST Preset x %d; #IMPLIED>",
             "<!ELEMENT Preset (%a;)>",
         ] {
@@ -1309,6 +1317,13 @@ pub(super) mod tests {
             r#"<!ENTITY e PUBLIC "p%" "s%">"#,
             r#"<!ENTITY % a "&#37;">"#,
             r#"<!ENTITY % a "v"><!ENTITY b "%a;">"#,
+            r#"<!ENTITY % a "&#37;c;"><!ENTITY b "%a;">"#,
+            r#"<!ENTITY % a "&#37;"><!ENTITY b "%a;c;">"#,
+            r#"<!ENTITY % a "&#37;c"><!ENTITY b "%a;;">"#,
+            r#"<!ENTITY % a "v"><!ENTITY % a "&#37;"><!ENTITY b "%a;">"#,
+            r#"<!ENTITY a "&#37;"><!ENTITY b "%a;">"#,
+            r#"<!ENTITY b "%a;"><!ENTITY % a "&#37;">"#,
+            r#"<!ENTITY % a "<!-- &#37; -->"> %a;"#,
             r#"<!ENTITY b "%unknown;">"#,
             r#"<!ENTITY % d "<!ENTITY e 'v'>"> %d;"#,
             r#"<!ENTITY % a "<?p"> %a; <!ENTITY b "50%"> <?p?>"#,

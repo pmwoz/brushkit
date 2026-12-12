@@ -5,7 +5,7 @@
 use super::xml::qt_input;
 use super::{malformed, too_large, KritaError, MAX_PRESET_XML_BYTES};
 use quick_xml::escape::resolve_predefined_entity;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::mem;
 use unicode_general_category::{get_general_category, GeneralCategory};
 
@@ -138,6 +138,7 @@ pub(super) fn qt_input_after_prolog(text: &str) -> Option<(&str, Declared)> {
 pub(super) struct Declared {
     names: BTreeMap<String, Entity>,
     may_declare_any_name: bool,
+    incomplete_references: BTreeSet<String>,
 }
 
 enum Entity {
@@ -163,6 +164,16 @@ enum InstructionError {
 impl Declared {
     fn is_general(&self, name: &str) -> bool {
         matches!(self.names.get(name), Some(Entity::General))
+    }
+
+    fn valid_entity_value(&self, value: &str) -> bool {
+        value.split('%').skip(1).all(|part| {
+            // Qt can finish a reference that starts in a replacement with
+            // the text after it, as in `%a;c;` when `a` supplies `%`.
+            part.split_once(';').is_some_and(|(name, rest)| {
+                is_name(name) && (!self.incomplete_references.contains(name) || rest.contains(';'))
+            })
+        })
     }
 }
 
@@ -431,19 +442,24 @@ impl<'a> Scan<'a> {
     }
 
     fn entity_declaration(&mut self, parameter_depth: u8) -> bool {
-        let spaced = self.space();
+        if !self.space() {
+            return false;
+        }
         let parameter = self.eat("%");
-        if parameter && !(spaced && self.space()) {
+        if parameter && !self.space() {
             return false;
         }
         let Some(name) = self.name() else {
-            return !parameter && self.markup_declaration(false);
+            return false;
         };
-        if !self.space() && parameter {
+        if !self.space() {
             return false;
         }
         let value = if self.rest.starts_with(['"', '\'']) {
-            let Some(value) = self.quoted().filter(|v| percent_signs_start_references(v)) else {
+            let Some(value) = self
+                .quoted()
+                .filter(|v| self.declared.valid_entity_value(v))
+            else {
                 return false;
             };
             Some(value)
@@ -457,7 +473,11 @@ impl<'a> Scan<'a> {
             (false, _) => Entity::General,
             (true, None) => Entity::ExternalParameter,
             (true, Some(v)) if parameter_depth == 0 && !v.contains('%') => {
-                Entity::Parameter(replacement_text(v))
+                let text = replacement_text(v);
+                if !percent_signs_start_references(&text) {
+                    self.declared.incomplete_references.insert(name.into());
+                }
+                Entity::Parameter(text)
             }
             _ => Entity::UnsupportedParameter,
         });
