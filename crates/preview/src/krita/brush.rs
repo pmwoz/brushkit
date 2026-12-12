@@ -6,6 +6,7 @@ use super::xml::qt_input;
 use super::{malformed, too_large, KritaError, MAX_PRESET_XML_BYTES};
 use quick_xml::escape::resolve_predefined_entity;
 use std::collections::{BTreeMap, BTreeSet};
+use std::mem;
 use unicode_general_category::{get_general_category, GeneralCategory};
 
 /// The `<Brush>` element of a preset's `brush_definition` param.
@@ -119,7 +120,9 @@ const WHAT: &str = "brush_definition";
 /// `<Brush>` reads up to the first error, and `None` means Krita finds no
 /// brush. This does not check the grammar of the declarations inside a
 /// document type's internal subset or expand the entities they declare: a
-/// reference it reads to a declared general entity fails.
+/// reference it reads to a declared general entity fails. That includes an
+/// entity declared in the text of a parameter entity the subset refers to, up
+/// to the two levels Qt reads.
 pub(super) fn read_brush(text: &str) -> Result<Option<BrushDefinition>, KritaError> {
     let mut s = Scan::new(text);
     if !(s.prolog() && s.eat("<")) {
@@ -128,7 +131,7 @@ pub(super) fn read_brush(text: &str) -> Result<Option<BrushDefinition>, KritaErr
     s.brush()
 }
 
-pub(super) fn qt_input_after_prolog(text: &str) -> Option<(&str, Declared<'_>)> {
+pub(super) fn qt_input_after_prolog(text: &str) -> Option<(&str, Declared)> {
     let mut s = Scan::new(text);
     s.prolog().then_some((
         s.rest,
@@ -139,8 +142,8 @@ pub(super) fn qt_input_after_prolog(text: &str) -> Option<(&str, Declared<'_>)> 
     ))
 }
 
-pub(super) struct Declared<'a> {
-    names: BTreeSet<&'a str>,
+pub(super) struct Declared {
+    names: BTreeSet<String>,
     may_declare_any_name: bool,
 }
 
@@ -179,9 +182,16 @@ pub(super) fn qt_reads_after_root(text: &str) -> bool {
 
 struct Scan<'a> {
     rest: &'a str,
-    declared_entities: BTreeSet<&'a str>,
+    declared_entities: BTreeSet<String>,
+    /// The replacement text of each parameter entity's first declaration
+    /// until a reference reads it. `None` for a text this does not read: an
+    /// external one, one declared in another's text and one whose value
+    /// refers to a parameter entity.
+    parameter_entities: BTreeMap<String, Option<String>>,
     internal_parameter_entities: BTreeSet<&'a str>,
     references_internal_parameter_entity: bool,
+    /// How many parameter entity texts the scan is inside.
+    depth: u8,
 }
 
 impl<'a> Scan<'a> {
@@ -189,8 +199,10 @@ impl<'a> Scan<'a> {
         Scan {
             rest: qt_input(text),
             declared_entities: BTreeSet::new(),
+            parameter_entities: BTreeMap::new(),
             internal_parameter_entities: BTreeSet::new(),
             references_internal_parameter_entity: false,
+            depth: 0,
         }
     }
 
@@ -393,6 +405,7 @@ impl<'a> Scan<'a> {
                     Some(name) if self.eat(";") => {
                         self.references_internal_parameter_entity |=
                             self.internal_parameter_entities.contains(name);
+                        self.include(name);
                         true
                     }
                     _ => false,
@@ -410,13 +423,20 @@ impl<'a> Scan<'a> {
                         return false;
                     }
                     let internal = self.rest.starts_with(['"', '\'']);
-                    if !parameter {
-                        self.declared_entities.insert(name);
-                    } else if internal {
-                        self.internal_parameter_entities.insert(name);
-                    }
-                    if internal && !self.quoted().is_some_and(percent_signs_start_references) {
+                    let value = internal.then(|| self.quoted()).flatten();
+                    if internal && !value.is_some_and(percent_signs_start_references) {
                         return false;
+                    }
+                    if !parameter {
+                        self.declared_entities.insert(name.into());
+                    } else {
+                        if internal {
+                            self.internal_parameter_entities.insert(name);
+                        }
+                        let value = value.filter(|_| self.depth == 0);
+                        self.parameter_entities
+                            .entry(name.into())
+                            .or_insert_with(|| value.and_then(replacement_text));
                     }
                 }
                 self.markup_declaration(false)
@@ -429,6 +449,29 @@ impl<'a> Scan<'a> {
                 return false;
             }
         }
+    }
+
+    /// Reads the declarations in the text of the parameter entity `name`, as
+    /// QDom includes it at a reference. Qt 5.15.7 fails a declaration or a
+    /// reference three levels deep, so a text there is not read. Each text is
+    /// read at its first reference only.
+    fn include(&mut self, name: &str) {
+        if self.depth == 2 {
+            return;
+        }
+        let Some(text) = self.parameter_entities.get_mut(name).and_then(Option::take) else {
+            return;
+        };
+        let mut s = Scan {
+            rest: &text,
+            declared_entities: mem::take(&mut self.declared_entities),
+            parameter_entities: mem::take(&mut self.parameter_entities),
+            depth: self.depth + 1,
+            ..Scan::new("")
+        };
+        s.subset();
+        self.declared_entities = s.declared_entities;
+        self.parameter_entities = s.parameter_entities;
     }
 
     /// The quoted values of an attribute list are attribute values. Those of
@@ -615,6 +658,33 @@ fn percent_signs_start_references(value: &str) -> bool {
         .split('%')
         .skip(1)
         .all(|part| part.split_once(';').is_some_and(|(name, _)| is_name(name)))
+}
+
+/// An entity value with its character references read, as QDom stores it.
+/// `None` when it refers to a parameter entity, whose text QDom reads into
+/// it.
+fn replacement_text(value: &str) -> Option<String> {
+    if value.contains('%') {
+        return None;
+    }
+    let mut parts = value.split('&');
+    let mut text = parts.next().unwrap_or_default().to_string();
+    for part in parts {
+        match part
+            .split_once(';')
+            .and_then(|(reference, rest)| Some((char_reference(reference)?, rest)))
+        {
+            Some((code, rest)) => {
+                text.push(char::from_u32(code).unwrap_or(char::REPLACEMENT_CHARACTER));
+                text.push_str(rest);
+            }
+            None => {
+                text.push('&');
+                text.push_str(part);
+            }
+        }
+    }
+    Some(text)
 }
 
 /// QDom reads a `#` reference only from ASCII digits that fit 32 bits.
