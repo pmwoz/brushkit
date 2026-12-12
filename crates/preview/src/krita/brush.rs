@@ -139,7 +139,6 @@ pub(super) fn qt_input_after_prolog(text: &str) -> Option<(&str, Declared)> {
 pub(super) struct Declared {
     names: BTreeMap<String, Entity>,
     may_declare_any_name: bool,
-    pub(super) has_unchecked_dtd_markup: bool,
     internal_parameters: u8,
     parameter_bytes: usize,
 }
@@ -551,7 +550,7 @@ impl<'a> Scan<'a> {
             return false;
         }
         if self.space() && !self.rest.starts_with(['[', '>']) {
-            if !self.external_id() {
+            if !self.external_id(false) {
                 return false;
             }
             self.space();
@@ -565,7 +564,7 @@ impl<'a> Scan<'a> {
         self.eat(">")
     }
 
-    fn external_id(&mut self) -> bool {
+    fn external_id(&mut self, allow_public_only: bool) -> bool {
         if self.eat("PUBLIC") {
             if !self.space()
                 || !self
@@ -573,6 +572,10 @@ impl<'a> Scan<'a> {
                     .is_some_and(|public| !public.contains(['"', '\'']))
             {
                 return false;
+            }
+            if allow_public_only {
+                self.optional(|s| s.space() && s.quoted().is_some());
+                return true;
             }
         } else if !self.eat("SYSTEM") {
             return false;
@@ -623,7 +626,7 @@ impl<'a> Scan<'a> {
                     Declaration::AttributeList
                 } else if self.eat("<!ELEMENT") {
                     Declaration::Element
-                } else if self.eat("<!NOTATION") && self.markup_declaration(false) {
+                } else if self.eat("<!NOTATION") && self.notation() {
                     continue;
                 } else {
                     return SubsetEnd::Failed;
@@ -710,9 +713,6 @@ impl<'a> Scan<'a> {
     }
 
     fn declaration_body(&mut self, kind: Declaration) -> bool {
-        if !matches!(kind, Declaration::Entity) {
-            self.declared.has_unchecked_dtd_markup = true;
-        }
         match kind {
             Declaration::Entity => self.entity_declaration(),
             Declaration::AttributeList => self.attribute_list(),
@@ -720,24 +720,42 @@ impl<'a> Scan<'a> {
         }
     }
 
-    /// An element type takes ANY, EMPTY or a content model in parentheses,
-    /// which this scan skips.
     fn element(&mut self) -> bool {
         if !(self.space() && self.name().is_some() && self.space()) {
             return false;
         }
-        match self.name() {
-            Some("ANY" | "EMPTY") => {
-                self.space();
-                self.eat(">")
+        if !self.eat("ANY") && !self.eat("EMPTY") {
+            if !self.skip_group() {
+                return false;
             }
-            Some(_) => false,
-            None => self.rest.starts_with('(') && self.markup_declaration(false),
+            if self.rest.starts_with(['?', '*', '+']) {
+                self.rest = &self.rest[1..];
+            }
         }
+        self.space();
+        self.eat(">")
     }
 
-    /// Each attribute of an element has a name, a type and a default. This
-    /// scan skips an enumerated type with the rest of the declaration.
+    fn skip_group(&mut self) -> bool {
+        if !self.eat("(") {
+            return false;
+        }
+        let mut depth = 1usize;
+        for (i, c) in self.rest.bytes().enumerate() {
+            match c {
+                b'(' => depth += 1,
+                b')' if depth == 1 => {
+                    self.rest = &self.rest[i + 1..];
+                    return true;
+                }
+                b')' => depth -= 1,
+                b'<' | b'>' | b'%' | b'"' | b'\'' => return false,
+                _ => {}
+            }
+        }
+        false
+    }
+
     fn attribute_list(&mut self) -> bool {
         if !(self.space() && self.name().is_some()) {
             return false;
@@ -750,12 +768,12 @@ impl<'a> Scan<'a> {
             if !(spaced && self.name().is_some() && self.space()) {
                 return false;
             }
-            let attribute_type = self.name();
-            let spaced = self.space();
-            if self.rest.starts_with('(') && matches!(attribute_type, None | Some("NOTATION")) {
-                return self.markup_declaration(true);
-            }
-            if attribute_type.is_none() || !spaced {
+            let has_type = match self.name() {
+                Some("NOTATION") => self.space() && self.skip_group(),
+                Some(_) => true,
+                None => self.skip_group(),
+            };
+            if !has_type || !self.space() {
                 return false;
             }
             if self.eat("#REQUIRED") || self.eat("#IMPLIED") {
@@ -771,6 +789,14 @@ impl<'a> Scan<'a> {
                 return false;
             }
         }
+    }
+
+    fn notation(&mut self) -> bool {
+        if !(self.space() && self.name().is_some() && self.space() && self.external_id(true)) {
+            return false;
+        }
+        self.space();
+        self.eat(">")
     }
 
     fn entity_declaration(&mut self) -> bool {
@@ -795,7 +821,7 @@ impl<'a> Scan<'a> {
                 return false;
             };
             Some(value)
-        } else if self.external_id() {
+        } else if self.external_id(false) {
             None
         } else {
             return false;
@@ -879,27 +905,6 @@ impl<'a> Scan<'a> {
             });
         }
         end
-    }
-
-    /// The quoted values of an attribute list are attribute values. Those of
-    /// the other declarations may hold `<`. QDom fails a `%` outside them.
-    fn markup_declaration(&mut self, attribute_list: bool) -> bool {
-        self.declared.has_unchecked_dtd_markup = true;
-        loop {
-            let Some(i) = self.rest.find(['>', '<', '"', '\'', '%']) else {
-                return false;
-            };
-            self.rest = &self.rest[i..];
-            if self.eat(">") {
-                return true;
-            }
-            let quoted = self.quoted();
-            if !quoted.is_some_and(|value| {
-                !attribute_list || !value.contains('<') && first_bad_reference(value).is_none()
-            }) {
-                return false;
-            }
-        }
     }
 
     fn start_tag_completes(&mut self) -> bool {

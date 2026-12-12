@@ -1039,16 +1039,23 @@ fn unused_reference_names_depend_on_the_declared_encoding() {
     }
 }
 
-/// Each expected result comes from Qt 5.15.7's `QDomDocument::setContent` on
-/// the same member text, read from a file with namespace processing for the
-/// manifest and without it for meta, as Krita 5 reads them.
 #[test]
 fn content_before_a_manifest_or_meta_root_fails_as_qdom_fails_it() {
     let manifest = manifest_listing_a(r#"m:md5sum="a""#);
     let meta = "<meta:meta><dc:title>xy</dc:title></meta:meta>";
     let open = |manifest: &str, meta: &str| {
-        Bundle::open(&bundle_with_xml(manifest.as_bytes(), meta.as_bytes()))
-            .map(|b| b.meta().elements["dc:title"].clone())
+        Bundle::open(&bundle_with_xml(manifest.as_bytes(), meta.as_bytes())).map(|b| {
+            assert_eq!(
+                b.resources(),
+                [BundleResource {
+                    resource_type: "brushes".into(),
+                    path: "brushes/a".into(),
+                    md5: "a".into(),
+                    tags: Vec::new(),
+                }]
+            );
+            b.meta().elements["dc:title"].clone()
+        })
     };
     let prefixed = |prefix: &str| {
         [
@@ -1081,6 +1088,17 @@ fn content_before_a_manifest_or_meta_root_fails_as_qdom_fails_it() {
         r#"<!DOCTYPE x [<!ENTITY e "a > b &amp; c">]>"#,
         r#"<!DOCTYPE x [<!ELEMENT x ANY><!ATTLIST x a CDATA "v"><!NOTATION n SYSTEM "s">]>"#,
         r#"<!DOCTYPE x [<!ENTITY % a "<!--"> %a; ok --> %a; <!ELEMENT x ANY> -->]>"#,
+        r#"<!DOCTYPE x [<!ATTLIST x a CDATA "a>b">]>"#,
+        r#"<!DOCTYPE x [<!NOTATION n SYSTEM "a>b">]>"#,
+        r#"<!DOCTYPE x [<!NOTATION n PUBLIC "p">]>"#,
+        r#"<!DOCTYPE x [<!ATTLIST x a (one|two) #IMPLIED>]>"#,
+        r#"<!DOCTYPE x [<!NOTATION n SYSTEM "s"><!ATTLIST x a NOTATION (n) #IMPLIED>]>"#,
+        r#"<!DOCTYPE x [<!ELEMENT x (a,b)?>]>"#,
+        r#"<!DOCTYPE x [<!ELEMENT x (a,b)*>]>"#,
+        r#"<!DOCTYPE x [<!ELEMENT x (a,b)+>]>"#,
+        r#"<!DOCTYPE x [<!ENTITY % a "<!--"> %a; ok --> %a; <!ENTITY e 'v'> --> <!ELEMENT x ANY>]>"#,
+        r#"<!DOCTYPE x [<!ENTITY % a "<!--"> %a; ok --> %a; <!ENTITY e 'v'> --> <!ELEMENT x EMPTY>]>"#,
+        r#"<!DOCTYPE x [<!ENTITY % a "<!--"> %a; ok --> %a; <!ENTITY e 'v'> --> <!ELEMENT x (a,b)>]>"#,
     ] {
         for (manifest, meta) in prefixed(prefix) {
             assert_eq!(
