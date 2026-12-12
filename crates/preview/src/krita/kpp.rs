@@ -1690,6 +1690,35 @@ pub(super) mod tests {
         );
     }
 
+    /// Qt 5.15.7's `QDomDocument::setContent` fails each malformed attribute
+    /// below on an element the preset does not read, and reads the rest.
+    #[test]
+    fn a_malformed_attribute_on_a_skipped_element_fails_as_qdom_fails_it() {
+        let preset = |child: &str| {
+            parse_kpp(&kpp(
+                "5.0",
+                &format!(r#"<Preset name="P" paintopid="paintbrush">{child}</Preset>"#),
+            ))
+        };
+        for child in [
+            "<x a/>",
+            "<x a></x>",
+            r#"<x ="1"/>"#,
+            r#"<x = "1"/>"#,
+            "<x a=1/>",
+            r#"<x a="x" a="y" b/>"#,
+            r#"<param name="a"><x a b="1"/></param>"#,
+        ] {
+            assert!(
+                matches!(preset(child), Err(KritaError::Malformed(_))),
+                "{child}"
+            );
+        }
+        for child in [r#"<x a="x" a="y"/>"#, r#"<x a = "1"/>"#] {
+            assert_eq!(preset(child).unwrap().name, "P", "{child}");
+        }
+    }
+
     #[test]
     fn rejects_bad_presets() {
         let preset = |xml: &str| parse_kpp(&kpp("5.0", xml));
