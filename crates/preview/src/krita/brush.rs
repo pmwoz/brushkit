@@ -148,7 +148,7 @@ enum Entity {
     ExternalParameter,
     Parameter {
         text: Rc<str>,
-        has_percent: bool,
+        general: GeneralReplacement,
         scanned: Option<ParameterScan>,
     },
     UnsupportedParameter,
@@ -160,12 +160,13 @@ struct ParameterScan {
     end: SubsetEnd,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum SubsetEnd {
     Closed,
     Complete,
     InComment,
     InInstruction,
+    InEntity { start: Rc<str>, quote: Option<char> },
     Failed,
 }
 
@@ -181,35 +182,50 @@ impl Declared {
 
     /// Qt reads a literal `%name;` now, even when its replacement starts
     /// another reference that ends in the enclosing value. A percent from
-    /// `&#37;` takes effect only when the declared entity is used.
+    /// `&#37;` takes effect only when the declared entity is used, and so
+    /// does an ampersand from `&#38;`.
     fn entity_value<'a>(&mut self, value: &'a str, parameter: bool) -> Option<Cow<'a, str>> {
         if !value.contains('%') {
-            return Some(Cow::Borrowed(value));
+            return first_bad_reference(value)
+                .is_none()
+                .then_some(Cow::Borrowed(value));
         }
         let mut pending = vec![value];
         let mut result = String::new();
+        let mut reference = Reference::Complete;
         while let Some(input) = pending.pop() {
-            let reference = input.split_once('%');
+            let Some(part) = input.split_inclusive('%').next() else {
+                continue;
+            };
+            reference = reference.read(part)?;
+            let prefix = part.strip_suffix('%');
             if parameter {
-                let literal = reference.map_or(input, |(part, _)| part);
                 append_literal(
                     &mut result,
-                    literal,
+                    prefix.unwrap_or(part),
                     !pending.is_empty(),
                     &mut self.parameter_bytes,
                 )?;
             }
-            let Some((_, rest)) = reference else {
+            if prefix.is_none() {
                 continue;
-            };
-            let name = parameter_name(rest, &mut pending)?;
-            let Some(Entity::Parameter {
-                text, has_percent, ..
-            }) = self.names.get(name.as_ref())
+            }
+            let name = parameter_name(&input[part.len()..], &mut pending)?;
+            let Some(Entity::Parameter { text, general, .. }) = self.names.get(name.as_ref())
             else {
                 continue;
             };
-            if text.is_empty() || (!parameter && !has_percent) {
+            if !parameter {
+                match general {
+                    GeneralReplacement::Expand => {}
+                    GeneralReplacement::Invalid => return None,
+                    GeneralReplacement::EndsWith(end) => {
+                        reference = *end;
+                        continue;
+                    }
+                }
+            }
+            if text.is_empty() {
                 continue;
             }
             if pending.len() > usize::from(self.internal_parameters)
@@ -220,7 +236,60 @@ impl Declared {
             self.parameter_bytes += text.len();
             pending.push(text);
         }
-        Some(Cow::Owned(result))
+        (reference == Reference::Complete).then_some(Cow::Owned(result))
+    }
+}
+
+enum GeneralReplacement {
+    Expand,
+    Invalid,
+    EndsWith(Reference),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reference {
+    Complete,
+    Ampersand,
+    Name,
+    Hash,
+    Hex,
+    Number { value: u32, radix: u32 },
+}
+
+impl Reference {
+    fn read(mut self, mut text: &str) -> Option<Self> {
+        use Reference::*;
+        while !text.is_empty() {
+            if self == Complete {
+                let Some(i) = first_bad_reference(text) else {
+                    return Some(Complete);
+                };
+                text = &text[i + 1..];
+                self = Ampersand;
+                continue;
+            }
+            let c = text.chars().next()?;
+            text = &text[c.len_utf8()..];
+            self = match (self, c) {
+                (Name | Number { .. }, ';') => Complete,
+                (Ampersand, '#') => Hash,
+                (Ampersand | Name, _) if name_char(c, self == Ampersand) => Name,
+                (Hash, 'x') => Hex,
+                (Hash | Hex, _) => {
+                    let radix = if self == Hex { 16 } else { 10 };
+                    Number {
+                        value: c.to_digit(radix)?,
+                        radix,
+                    }
+                }
+                (Number { value, radix }, _) => Number {
+                    value: value.checked_mul(radix)?.checked_add(c.to_digit(radix)?)?,
+                    radix,
+                },
+                _ => return None,
+            };
+        }
+        Some(self)
     }
 }
 
@@ -469,20 +538,8 @@ impl<'a> Scan<'a> {
         if !self.space() || self.name().is_none() {
             return false;
         }
-        if self.space() {
-            let id = if self.eat("SYSTEM") {
-                self.space() && self.quoted().is_some()
-            } else if self.eat("PUBLIC") {
-                self.space()
-                    && self
-                        .quoted()
-                        .is_some_and(|public| !public.contains(['"', '\'']))
-                    && self.space()
-                    && self.quoted().is_some()
-            } else {
-                true
-            };
-            if !id {
+        if self.space() && !self.rest.starts_with(['[', '>']) {
+            if !self.external_id() {
                 return false;
             }
             self.space();
@@ -494,6 +551,21 @@ impl<'a> Scan<'a> {
             self.space();
         }
         self.eat(">")
+    }
+
+    fn external_id(&mut self) -> bool {
+        if self.eat("PUBLIC") {
+            if !self.space()
+                || !self
+                    .quoted()
+                    .is_some_and(|public| !public.contains(['"', '\'']))
+            {
+                return false;
+            }
+        } else if !self.eat("SYSTEM") {
+            return false;
+        }
+        self.space() && self.quoted().is_some()
     }
 
     /// Qt 5.15.7 checks its DTD limit when markup starts. It accepts a
@@ -531,6 +603,13 @@ impl<'a> Scan<'a> {
                 let read = if self.eat("<!ATTLIST") {
                     self.markup_declaration(true)
                 } else if self.eat("<!ENTITY") {
+                    let mut quote = None;
+                    if parameter_depth != 0 && self.entity_end(&mut quote).is_none() {
+                        return SubsetEnd::InEntity {
+                            start: self.rest.into(),
+                            quote,
+                        };
+                    }
                     self.entity_declaration()
                 } else if self.eat("<!ELEMENT") || self.eat("<!NOTATION") {
                     self.markup_declaration(false)
@@ -550,8 +629,55 @@ impl<'a> Scan<'a> {
                     }
                 }
                 SubsetEnd::InInstruction if self.until("?>").is_some() => {}
+                SubsetEnd::InEntity { start, quote } => match self.continue_entity(&start, quote) {
+                    SubsetEnd::Complete => {}
+                    end => return end,
+                },
                 _ => return end,
             }
+        }
+    }
+
+    fn entity_end(&self, quote: &mut Option<char>) -> Option<usize> {
+        for (i, c) in self.rest.char_indices() {
+            match *quote {
+                Some(q) if c == q => *quote = None,
+                None if matches!(c, '"' | '\'') => *quote = Some(c),
+                None if c == '>' => return Some(i + 1),
+                _ => {}
+            }
+        }
+        None
+    }
+
+    /// Qt inserts a space after a parameter replacement in the subset,
+    /// even inside a quoted value.
+    fn continue_entity(&mut self, start: &str, mut quote: Option<char>) -> SubsetEnd {
+        let end = self.entity_end(&mut quote);
+        let (tail, rest) = self.rest.split_at(end.unwrap_or(self.rest.len()));
+        let bytes = start.len() + 1 + tail.len();
+        if bytes > MAX_PRESET_XML_BYTES - self.declared.parameter_bytes {
+            return SubsetEnd::Failed;
+        }
+        self.declared.parameter_bytes += bytes;
+        let text = [start, " ", tail].concat();
+        self.rest = rest;
+        if end.is_none() {
+            return SubsetEnd::InEntity {
+                start: text.into(),
+                quote,
+            };
+        }
+        let mut s = Scan {
+            rest: &text,
+            declared: mem::take(&mut self.declared),
+        };
+        let read = s.entity_declaration();
+        self.declared = s.declared;
+        if read {
+            SubsetEnd::Complete
+        } else {
+            SubsetEnd::Failed
         }
     }
 
@@ -577,9 +703,21 @@ impl<'a> Scan<'a> {
                 return false;
             };
             Some(value)
-        } else {
+        } else if self.external_id() {
             None
+        } else {
+            return false;
         };
+        let spaced = self.space();
+        if value.is_none() && !parameter && spaced && self.eat("NDATA") {
+            if !(self.space() && self.name().is_some()) {
+                return false;
+            }
+            self.space();
+        }
+        if !self.eat(">") {
+            return false;
+        }
 
         // Qt keeps the first declaration across general and parameter entities.
         let entry = self.declared.names.entry(name.into());
@@ -590,7 +728,13 @@ impl<'a> Scan<'a> {
                 self.declared.internal_parameters += 1;
                 let text = replacement_text(v);
                 Entity::Parameter {
-                    has_percent: text.contains('%'),
+                    general: if text.contains('%') {
+                        GeneralReplacement::Expand
+                    } else {
+                        Reference::Complete
+                            .read(&text)
+                            .map_or(GeneralReplacement::Invalid, GeneralReplacement::EndsWith)
+                    },
                     text,
                     scanned: None,
                 }
@@ -599,11 +743,11 @@ impl<'a> Scan<'a> {
         if parameter && value.is_some() && matches!(entity, Entity::ExternalParameter) {
             *entity = Entity::UnsupportedParameter;
         }
-        self.markup_declaration(false)
+        true
     }
 
-    /// Qt can open a comment or instruction in a replacement and close it
-    /// after the reference.
+    /// Qt can open a comment, instruction or entity declaration in a
+    /// replacement and close it after the reference.
     fn include_parameter(&mut self, name: &str, parameter_depth: u8) -> SubsetEnd {
         let declarations = self.declared.internal_parameters;
         let Some(entity) = self.declared.names.get(name) else {
@@ -621,7 +765,7 @@ impl<'a> Scan<'a> {
         }
         if let Some(previous) = scanned {
             if previous.declarations == declarations && previous.depth == parameter_depth {
-                return previous.end;
+                return previous.end.clone();
             }
         }
         if text.len() > MAX_PRESET_XML_BYTES - self.declared.parameter_bytes {
@@ -639,7 +783,7 @@ impl<'a> Scan<'a> {
             *scanned = Some(ParameterScan {
                 declarations,
                 depth: parameter_depth,
-                end,
+                end: end.clone(),
             });
         }
         end
@@ -786,25 +930,24 @@ impl<'a> Scan<'a> {
 /// Qt 5's XML reader. Qt reads UTF-16 code units, so a character past U+FFFF
 /// is no name character.
 fn name_len(text: &str) -> usize {
-    use GeneralCategory::*;
     text.char_indices()
-        .find(|&(i, c)| {
-            let (starts, continues) = match c {
-                'a'..='z' | 'A'..='Z' | '_' | ':' => (true, true),
-                '0'..='9' | '-' | '.' => (false, true),
-                '\0'..='\x7f' | '\u{10000}'.. => (false, false),
-                _ => match get_general_category(c) {
-                    UppercaseLetter | LowercaseLetter | TitlecaseLetter | ModifierLetter
-                    | OtherLetter | LetterNumber => (true, true),
-                    DecimalNumber | OtherNumber | NonspacingMark | SpacingMark | EnclosingMark => {
-                        (false, true)
-                    }
-                    _ => (false, false),
-                },
-            };
-            !(starts || i > 0 && continues)
-        })
+        .find(|&(i, c)| !name_char(c, i == 0))
         .map_or(text.len(), |(i, _)| i)
+}
+
+fn name_char(c: char, first: bool) -> bool {
+    use GeneralCategory::*;
+    match c {
+        'a'..='z' | 'A'..='Z' | '_' | ':' => true,
+        '0'..='9' | '-' | '.' => !first,
+        '\0'..='\x7f' | '\u{10000}'.. => false,
+        _ => match get_general_category(c) {
+            UppercaseLetter | LowercaseLetter | TitlecaseLetter | ModifierLetter | OtherLetter
+            | LetterNumber => true,
+            DecimalNumber | OtherNumber | NonspacingMark | SpacingMark | EnclosingMark => !first,
+            _ => false,
+        },
+    }
 }
 
 pub(super) fn is_name(text: &str) -> bool {
