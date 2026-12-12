@@ -698,3 +698,153 @@ fn a_repeated_user_defined_attribute_keeps_its_last_value_as_qdom_reads_it() {
         );
     }
 }
+
+fn manifest_listing_a(attributes: &str) -> String {
+    format!(
+        r#"<m:manifest xmlns:m="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0"><m:file-entry m:media-type="brushes" m:full-path="brushes/a" {attributes}/></m:manifest>"#
+    )
+}
+
+/// Each expected result comes from Qt 5.15.7's `QDomDocument::setContent` on
+/// the same manifest, read from a file with namespace processing, as Krita 5
+/// reads it.
+#[test]
+fn a_repeated_file_entry_attribute_keeps_its_last_value_as_qdom_reads_it() {
+    let open = |attributes: &str| {
+        let manifest = manifest_listing_a(attributes);
+        let meta = b"<meta:meta><dc:title>xy</dc:title></meta:meta>";
+        Bundle::open(&bundle_with_xml(manifest.as_bytes(), meta)).map(|b| b.resources().to_vec())
+    };
+    for (attributes, md5) in [
+        (r#"m:md5sum="a" m:md5sum="b""#, "b"),
+        (r#"m:md5sum="a" x="1" x="2""#, "a"),
+    ] {
+        assert_eq!(
+            open(attributes).unwrap(),
+            [BundleResource {
+                resource_type: "brushes".into(),
+                path: "brushes/a".into(),
+                md5: md5.into(),
+                tags: Vec::new(),
+            }],
+            "{attributes}"
+        );
+    }
+    for attributes in [
+        r#"m:md5sum="a" x=1"#,
+        r#"m:md5sum="a" x="a&b""#,
+        r#"m:md5sum="a" x="a&b" x="good""#,
+        r#"m:md5sum="a" x="1" x="&1bad;""#,
+    ] {
+        assert!(
+            matches!(open(attributes), Err(KritaError::Malformed(_))),
+            "{attributes}"
+        );
+    }
+}
+
+/// Each expected result comes from Qt 5.15.7's `QDomDocument::setContent` on
+/// the same member text, read from a file with namespace processing for the
+/// manifest and without it for meta, as Krita 5 reads them.
+#[test]
+fn content_before_a_manifest_or_meta_root_fails_as_qdom_fails_it() {
+    let manifest = manifest_listing_a(r#"m:md5sum="a""#);
+    let meta = "<meta:meta><dc:title>xy</dc:title></meta:meta>";
+    let open = |manifest: &str, meta: &str| {
+        Bundle::open(&bundle_with_xml(manifest.as_bytes(), meta.as_bytes()))
+            .map(|b| b.meta().elements["dc:title"].clone())
+    };
+    let prefixed = |prefix: &str| {
+        [
+            (format!("{prefix}{manifest}"), meta.to_string()),
+            (manifest.clone(), format!("{prefix}{meta}")),
+        ]
+    };
+    for prefix in [
+        "<![CDATA[x]]>",
+        "&amp;",
+        "\u{c}",
+        "<!-- c --><?xml version=\"1.0\"?>",
+    ] {
+        for (manifest, meta) in prefixed(prefix) {
+            assert!(
+                matches!(open(&manifest, &meta), Err(KritaError::Malformed(_))),
+                "{manifest:?} {meta:?}"
+            );
+        }
+    }
+    for prefix in [" \r\n\t", "<!-- c -->", "<?xml version=\"1.0\"?>"] {
+        for (manifest, meta) in prefixed(prefix) {
+            assert_eq!(
+                open(&manifest, &meta).unwrap(),
+                "xy",
+                "{manifest:?} {meta:?}"
+            );
+        }
+    }
+}
+
+/// Each expected result comes from Qt 5.15.7's `QDomDocument::setContent` on
+/// the same member text, read from a file with namespace processing for the
+/// manifest and without it for meta, as Krita 5 reads them. Qt expands an
+/// entity the document type declares, where brushkit fails.
+#[test]
+fn an_undeclared_entity_reads_as_empty_text_as_qdom_reads_it() {
+    let manifest = |md5: &str| manifest_listing_a(&format!(r#"m:md5sum="{md5}""#));
+    let meta = |inside: &str| format!("<meta:meta>{inside}</meta:meta>");
+    let title = |text: &str| meta(&format!("<dc:title>{text}</dc:title>"));
+    let (plain_manifest, plain_meta) = (manifest("a"), title("xy"));
+    let open = |manifest: &str, meta: &str| {
+        Bundle::open(&bundle_with_xml(manifest.as_bytes(), meta.as_bytes())).map(|b| {
+            assert_eq!(b.resources().len(), 1);
+            (b.resources()[0].md5.clone(), b.meta().clone())
+        })
+    };
+    let fields = |prolog: &str, reference: &str| {
+        let user_defined =
+            format!(r#"<meta:meta-userdefined meta:name="t" meta:value="{reference}"/>"#);
+        [
+            open(&format!("{prolog}{}", manifest(reference)), &plain_meta).map(|(md5, _)| md5),
+            open(&plain_manifest, &format!("{prolog}{}", title(reference)))
+                .map(|(_, meta)| meta.elements["dc:title"].clone()),
+            open(&plain_manifest, &format!("{prolog}{}", meta(&user_defined)))
+                .map(|(_, meta)| meta.user_defined[0].1.clone()),
+        ]
+    };
+    for (prolog, reference, read) in [
+        ("", "a&foo;b", "ab"),
+        ("", "a&amp;b", "a&b"),
+        (r#"<!DOCTYPE x [<!ENTITY bar "F">]>"#, "a&foo;b", "ab"),
+    ] {
+        for field in fields(prolog, reference) {
+            assert_eq!(field.unwrap(), read, "{prolog}{reference}");
+        }
+    }
+    for (prolog, reference) in [
+        ("", "a&b"),
+        (r#"<!DOCTYPE x [<!ENTITY foo "F">]>"#, "a&foo;b"),
+    ] {
+        for field in fields(prolog, reference) {
+            assert!(
+                matches!(field, Err(KritaError::Malformed(_))),
+                "{prolog}{reference}"
+            );
+        }
+    }
+    assert!(matches!(
+        open(&plain_manifest, &title("]]>&foo;")),
+        Err(KritaError::Malformed(_))
+    ));
+    let repeated =
+        meta(r#"<meta:meta-userdefined meta:name="&foo;" meta:name="c" meta:value="v"/>"#);
+    assert_eq!(
+        open(&plain_manifest, &repeated).unwrap().1.user_defined,
+        [("c".to_string(), "v".to_string())]
+    );
+    // QDom ends a text node at the reference and drops one of only
+    // whitespace.
+    for (text, read) in [("x&foo; ", "x"), (" &foo;y", "y"), ("x &foo; y", "x  y")] {
+        let meta = open(&plain_manifest, &title(text)).unwrap().1;
+        assert_eq!(meta.elements["dc:title"], read, "{text:?}");
+    }
+}
