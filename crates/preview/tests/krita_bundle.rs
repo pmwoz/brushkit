@@ -705,17 +705,24 @@ fn incomplete_utf_8_across_qt_reads_in_a_checksum_and_title() {
     }
 }
 
+/// Brushkit follows arm64 Qt 5.15.7 on all targets. The x86_64 build
+/// rejected the first three inputs with a delayed BOM (#421).
 #[test]
 fn a_delayed_bom_after_invalid_utf_8_depends_on_the_ascii_tail() {
-    let manifest = manifest(&[]);
-    for (raw, expected) in [
-        (b"\xe2\x82".as_slice(), Some("x\u{fffd}\u{fffd}y")),
-        (b" \xe2\x82", None),
-        (b"\xff", None),
-        (b" \xff", Some("x \u{fffd}y")),
-        (b"\xf0\x9f\x98", None),
-        (b"       \xff \xff", None),
-        ("é".as_bytes(), None),
+    let manifest = br#"<m:manifest xmlns:m="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0"/>"#;
+    let separated = b"               \xffaaaaaaaaa\xff";
+    let title = "x               \u{fffd}aaaaaaaaa\u{fffd}y";
+    for (raw, bom, expected) in [
+        (b"\xe2\x82".as_slice(), true, Some("x\u{fffd}\u{fffd}y")),
+        (b"x\xff", true, Some("xx\u{fffd}y")),
+        (separated, true, Some(title)),
+        (separated, false, Some(title)),
+        (b" \xe2\x82", true, None),
+        (b"\xff", true, None),
+        (b" \xff", true, Some("x \u{fffd}y")),
+        (b"\xf0\x9f\x98", true, None),
+        (b"       \xff \xff", true, None),
+        ("é".as_bytes(), true, None),
     ] {
         let mut meta = [
             b"<meta:meta><dc:title>x".as_slice(),
@@ -724,8 +731,14 @@ fn a_delayed_bom_after_invalid_utf_8_depends_on_the_ascii_tail() {
         ]
         .concat();
         meta.resize(1024, b' ');
-        meta.extend_from_slice(b"\xef\xbb\xbf<?pi?>");
-        let bytes = bundle_with_xml(manifest.as_bytes(), &meta);
+        if bom {
+            meta.extend_from_slice(b"\xef\xbb\xbf");
+        }
+        meta.extend_from_slice(b"<?pi?>");
+        let bytes = zip_with(&[
+            ("META-INF/manifest.xml", manifest.as_slice()),
+            ("meta.xml", &meta),
+        ]);
         let opened = Bundle::open(&bytes);
         match expected {
             Some(title) => assert_eq!(opened.unwrap().meta().elements["dc:title"], title),
