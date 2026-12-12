@@ -139,6 +139,7 @@ pub(super) fn qt_input_after_prolog(text: &str) -> Option<(&str, Declared)> {
 pub(super) struct Declared {
     names: BTreeMap<String, Entity>,
     may_declare_any_name: bool,
+    pub(super) has_unchecked_dtd_markup: bool,
     internal_parameters: u8,
     parameter_bytes: usize,
 }
@@ -792,6 +793,7 @@ impl<'a> Scan<'a> {
     /// The quoted values of an attribute list are attribute values. Those of
     /// the other declarations may hold `<`. QDom fails a `%` outside them.
     fn markup_declaration(&mut self, attribute_list: bool) -> bool {
+        self.declared.has_unchecked_dtd_markup = true;
         loop {
             let Some(i) = self.rest.find(['>', '<', '"', '\'', '%']) else {
                 return false;

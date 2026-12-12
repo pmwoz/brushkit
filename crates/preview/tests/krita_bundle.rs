@@ -705,17 +705,24 @@ fn incomplete_utf_8_across_qt_reads_in_a_checksum_and_title() {
     }
 }
 
+/// Brushkit follows arm64 Qt 5.15.7 on all targets. The x86_64 build
+/// rejected the first three inputs with a delayed BOM (#421).
 #[test]
 fn a_delayed_bom_after_invalid_utf_8_depends_on_the_ascii_tail() {
-    let manifest = manifest(&[]);
-    for (raw, expected) in [
-        (b"\xe2\x82".as_slice(), Some("x\u{fffd}\u{fffd}y")),
-        (b" \xe2\x82", None),
-        (b"\xff", None),
-        (b" \xff", Some("x \u{fffd}y")),
-        (b"\xf0\x9f\x98", None),
-        (b"       \xff \xff", None),
-        ("é".as_bytes(), None),
+    let manifest = br#"<m:manifest xmlns:m="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0"/>"#;
+    let separated = b"               \xffaaaaaaaaa\xff";
+    let title = "x               \u{fffd}aaaaaaaaa\u{fffd}y";
+    for (raw, bom, expected) in [
+        (b"\xe2\x82".as_slice(), true, Some("x\u{fffd}\u{fffd}y")),
+        (b"x\xff", true, Some("xx\u{fffd}y")),
+        (separated, true, Some(title)),
+        (separated, false, Some(title)),
+        (b" \xe2\x82", true, None),
+        (b"\xff", true, None),
+        (b" \xff", true, Some("x \u{fffd}y")),
+        (b"\xf0\x9f\x98", true, None),
+        (b"       \xff \xff", true, None),
+        ("é".as_bytes(), true, None),
     ] {
         let mut meta = [
             b"<meta:meta><dc:title>x".as_slice(),
@@ -724,8 +731,14 @@ fn a_delayed_bom_after_invalid_utf_8_depends_on_the_ascii_tail() {
         ]
         .concat();
         meta.resize(1024, b' ');
-        meta.extend_from_slice(b"\xef\xbb\xbf<?pi?>");
-        let bytes = bundle_with_xml(manifest.as_bytes(), &meta);
+        if bom {
+            meta.extend_from_slice(b"\xef\xbb\xbf");
+        }
+        meta.extend_from_slice(b"<?pi?>");
+        let bytes = zip_with(&[
+            ("META-INF/manifest.xml", manifest.as_slice()),
+            ("meta.xml", &meta),
+        ]);
         let opened = Bundle::open(&bytes);
         match expected {
             Some(title) => assert_eq!(opened.unwrap().meta().elements["dc:title"], title),
@@ -820,6 +833,103 @@ fn a_file_entry_resolves_attributes_in_order() {
         let bundle = Bundle::open(&bytes).unwrap();
         let checksums = bundle.resources().iter().map(|r| r.md5.as_str());
         assert!(checksums.eq(md5), "{manifest}");
+    }
+}
+
+/// Each expected result comes from Qt 5.15.7's `QDomDocument::setContent` on
+/// the same manifest, read from a file with namespace processing, as Krita 5
+/// reads it.
+#[test]
+fn a_character_reference_in_a_namespace_declaration_names_manifest_elements() {
+    let ns = "urn:oasis:names:tc:opendocument:xmlns:manifest:1.0";
+    let encoded = ns.replacen(':', "&#58;", 1);
+    let foreign = ns.replacen(':', "&#59;", 1);
+    let fields = r#"m:media-type="brushes" m:full-path="brushes/a" m:md5sum="a""#;
+    let open = |manifest: &str| {
+        let meta = b"<meta:meta><dc:title>xy</dc:title></meta:meta>";
+        Bundle::open(&bundle_with_xml(manifest.as_bytes(), meta)).map(|b| b.resources().to_vec())
+    };
+    let expected = [BundleResource {
+        resource_type: "brushes".into(),
+        path: "brushes/a".into(),
+        md5: "a".into(),
+        tags: Vec::new(),
+    }];
+    for manifest in [
+        format!(r#"<m:manifest xmlns:m="{encoded}"><m:file-entry {fields}/></m:manifest>"#),
+        format!(
+            r#"<m:manifest xmlns:m="{ns}"><n:file-entry xmlns:n="{encoded}" n:media-type="brushes" n:full-path="brushes/a" n:md5sum="a"/></m:manifest>"#
+        ),
+        format!(r#"<manifest xmlns:m="{ns}" xmlns="{encoded}"><file-entry {fields}/></manifest>"#),
+        format!(
+            r#"<m:manifest xmlns:m="{ns}"><file-entry xmlns="{encoded}" {fields}/></m:manifest>"#
+        ),
+        format!(
+            r#"<m:manifest xmlns:m="{ns}"><n:file-entry {fields} xmlns:n="{encoded}"/></m:manifest>"#
+        ),
+    ] {
+        assert_eq!(open(&manifest).unwrap(), expected, "{manifest}");
+    }
+    for manifest in [
+        format!(
+            r#"<m:manifest xmlns:m="{encoded}"><m:file-entry {fields} xmlns:m="x"/></m:manifest>"#
+        ),
+        format!(
+            r#"<m:manifest xmlns:m="{ns}"><n:file-entry xmlns:n="{foreign}" {fields}/></m:manifest>"#
+        ),
+    ] {
+        assert!(open(&manifest).unwrap().is_empty(), "{manifest}");
+    }
+    let manifest =
+        format!(r#"<m:manifest xmlns:m="{foreign}"><m:file-entry {fields}/></m:manifest>"#);
+    assert!(matches!(open(&manifest), Err(KritaError::Malformed(_))));
+}
+
+#[test]
+fn declarations_of_reserved_prefixes_read_as_qdom_reads_them() {
+    let ns = "urn:oasis:names:tc:opendocument:xmlns:manifest:1.0";
+    let fields = r#"m:media-type="brushes" m:full-path="brushes/a" m:md5sum="a""#;
+    let root = format!(
+        r#"<m:manifest xmlns:m="{ns}" xmlns:xml="x"><m:file-entry {fields}/></m:manifest>"#
+    );
+    let entry = format!(
+        r#"<m:manifest xmlns:m="{ns}"><m:file-entry xmlns:xmlns="x" {fields}/></m:manifest>"#
+    );
+    let open = |manifest: &str| {
+        let bytes = zip_with(&[
+            ("META-INF/manifest.xml", manifest.as_bytes()),
+            (
+                "meta.xml",
+                b"<meta:meta><dc:title>xy</dc:title></meta:meta>",
+            ),
+            ("brushes/a", b"x"),
+        ]);
+        Bundle::open(&bytes).map(|b| b.resources().to_vec())
+    };
+    for manifest in [&root, &entry] {
+        assert_eq!(
+            open(manifest).unwrap(),
+            [BundleResource {
+                resource_type: "brushes".into(),
+                path: "brushes/a".into(),
+                md5: "a".into(),
+                tags: Vec::new(),
+            }],
+            "{manifest}"
+        );
+    }
+    let foreign = root.replace("m:md5sum", "xml:md5sum");
+    assert!(open(&foreign).unwrap().is_empty());
+    for manifest in [
+        root.replace(ns, "urn:other"),
+        root.replacen("xmlns:m=", "xmlns:w=", 1),
+        entry.replace(r#"m:md5sum="a""#, r#"m:md5sum="a&x""#),
+        root.replace(r#"xmlns:xml="x""#, r#"xmlns:xml="&a""#),
+    ] {
+        assert!(
+            matches!(open(&manifest), Err(KritaError::Malformed(_))),
+            "{manifest}"
+        );
     }
 }
 
@@ -951,6 +1061,11 @@ fn content_before_a_manifest_or_meta_root_fails_as_qdom_fails_it() {
         "&amp;",
         "\u{c}",
         "<!-- c --><?xml version=\"1.0\"?>",
+        r#"<!DOCTYPE x [<!ENTITY e "a > b & c">]>"#,
+        r#"<!DOCTYPE x [<!ENTITY % a "<!--"> %a; ok --> %a; <!ENTITY e 'v'> --> <!ENTITY x "a & b">]>"#,
+        r#"<!DOCTYPE x [<!ELEMENT x ">">]>"#,
+        r#"<!DOCTYPE x [<!ATTLIST x ">">]>"#,
+        r#"<!DOCTYPE x [<!NOTATION x ">">]>"#,
     ] {
         for (manifest, meta) in prefixed(prefix) {
             assert!(
@@ -959,7 +1074,14 @@ fn content_before_a_manifest_or_meta_root_fails_as_qdom_fails_it() {
             );
         }
     }
-    for prefix in [" \r\n\t", "<!-- c -->", "<?xml version=\"1.0\"?>"] {
+    for prefix in [
+        " \r\n\t",
+        "<!-- c -->",
+        "<?xml version=\"1.0\"?>",
+        r#"<!DOCTYPE x [<!ENTITY e "a > b &amp; c">]>"#,
+        r#"<!DOCTYPE x [<!ELEMENT x ANY><!ATTLIST x a CDATA "v"><!NOTATION n SYSTEM "s">]>"#,
+        r#"<!DOCTYPE x [<!ENTITY % a "<!--"> %a; ok --> %a; <!ELEMENT x ANY> -->]>"#,
+    ] {
         for (manifest, meta) in prefixed(prefix) {
             assert_eq!(
                 open(&manifest, &meta).unwrap(),
@@ -967,6 +1089,49 @@ fn content_before_a_manifest_or_meta_root_fails_as_qdom_fails_it() {
                 "{manifest:?} {meta:?}"
             );
         }
+    }
+}
+
+#[test]
+fn a_parameter_entity_can_open_two_comments_before_the_root() {
+    let manifest = r#"<m:manifest xmlns:m="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0"><m:file-entry m:media-type="brushes" m:full-path="brushes/test.png" m:md5sum="01"/></m:manifest>"#;
+    let meta = "<meta:meta><dc:title>P</dc:title></meta:meta>";
+    let zip = |manifest: &str, meta: &str| {
+        zip_with(&[
+            ("META-INF/manifest.xml", manifest.as_bytes()),
+            ("meta.xml", meta.as_bytes()),
+            ("brushes/test.png", b"x".as_slice()),
+        ])
+    };
+    let bundles = |after: &str| {
+        let xml = |root: &str, body: &str| {
+            format!(
+                r#"<!DOCTYPE {root} [<!ENTITY % a "<!--"> %a; ok --> %a; <!ENTITY e 'v'> -->]>{body}{after}"#
+            )
+        };
+        [
+            zip(&xml("m:manifest", manifest), meta),
+            zip(manifest, &xml("meta:meta", meta)),
+        ]
+    };
+    for bytes in bundles("") {
+        let bundle = Bundle::open(&bytes).unwrap();
+        assert_eq!(bundle.meta().elements["dc:title"], "P");
+        assert_eq!(
+            bundle.resources(),
+            [BundleResource {
+                resource_type: "brushes".into(),
+                path: "brushes/test.png".into(),
+                md5: "01".into(),
+                tags: Vec::new(),
+            }]
+        );
+    }
+    for bytes in bundles("text") {
+        assert!(matches!(
+            Bundle::open(&bytes),
+            Err(KritaError::Malformed(_))
+        ));
     }
 }
 

@@ -10,8 +10,7 @@ use super::{malformed, too_large, KritaError};
 use crate::procreate::{Zip, ZipReadError, MAX_ENTRY_BYTES};
 use quick_xml::escape::resolve_predefined_entity;
 use quick_xml::events::{BytesStart, Event};
-use quick_xml::name::{Namespace, PrefixDeclaration, ResolveResult};
-use quick_xml::reader::NsReader;
+use quick_xml::name::{Prefix, PrefixDeclaration};
 use quick_xml::Reader;
 use std::char::REPLACEMENT_CHARACTER;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -292,13 +291,26 @@ enum Entities {
 }
 
 impl Entities {
-    fn before_root(member: &str, text: &str, what: &str) -> Result<Self, KritaError> {
+    fn before_root<'a>(member: &'a str, what: &str) -> Result<(&'a str, Self), KritaError> {
+        let text = member.strip_prefix('\u{feff}').unwrap_or(member);
         if declares_other_encoding(member.as_bytes()) {
-            return Ok(Self::OtherEncoding);
+            return Ok((text, Self::OtherEncoding));
         }
-        qt_input_after_prolog(text)
-            .map(|(_, declared)| Self::Utf8(declared))
-            .ok_or_else(|| malformed(format!("{what} fails before its root")))
+        let (root, declared) = qt_input_after_prolog(text)
+            .ok_or_else(|| malformed(format!("{what} fails before its root")))?;
+        let input = if declared.has_unchecked_dtd_markup {
+            text
+        } else {
+            root
+        };
+        Ok((input, Self::Utf8(declared)))
+    }
+
+    fn after_root(&self, text: &str, root_end: u64, what: &str) -> Result<(), KritaError> {
+        if matches!(self, Self::Utf8(_)) && !qt_reads_after_root(&text[root_end as usize..]) {
+            return Err(malformed(format!("{what} fails after its root")));
+        }
+        Ok(())
     }
 
     fn resolve(&self, name: &str) -> Option<&'static str> {
@@ -335,16 +347,6 @@ impl Entities {
             xml::reference(r, what)?;
         }
         Ok(())
-    }
-}
-
-fn after_root(member: &str, text: &str, root_end: u64, what: &str) -> Result<(), KritaError> {
-    if declares_other_encoding(member.as_bytes()) {
-        return Ok(());
-    }
-    match qt_reads_after_root(&text[root_end as usize..]) {
-        true => Ok(()),
-        false => Err(malformed(format!("{what} fails after its root"))),
     }
 }
 
@@ -487,27 +489,25 @@ fn check_markup(
 /// `manifest` in the OpenDocument manifest namespace, and each `file-entry`
 /// child in that namespace is an entry, its attributes in that namespace too.
 fn parse_manifest(member: &str) -> Result<Vec<BundleResource>, KritaError> {
-    let text = member.strip_prefix('\u{feff}').unwrap_or(member);
-    let entities = Entities::before_root(member, text, MANIFEST)?;
-    let mut reader = NsReader::from_str(text);
+    let (text, entities) = Entities::before_root(member, MANIFEST)?;
+    let mut reader = Reader::from_str(text);
     let mut entries: Vec<BundleResource> = Vec::new();
     let mut index = HashMap::new();
     let mut depth = 0usize;
-    let mut root = None;
+    let mut root: Option<ManifestPrefixes> = None;
     // The entry being read, whether its first `tags` was seen, whether that
     // `tags` is open, and the text of the `tag` being read.
     let mut entry: Option<BundleResource> = None;
     let (mut tags_seen, mut in_tags) = (false, false);
     let mut tag: Option<Text> = None;
     loop {
-        let (namespace, event) = reader
-            .read_resolved_event()
-            .map_err(|e| xml::error(MANIFEST, e))?;
-        let in_manifest =
-            matches!(namespace, ResolveResult::Bound(Namespace(ns)) if ns == MANIFEST_NS);
-        let is_entry = depth == 1
-            && in_manifest
-            && matches!(&event, Event::Start(e) | Event::Empty(e) if e.local_name().as_ref() == b"file-entry");
+        let event = reader.read_event().map_err(|e| xml::error(MANIFEST, e))?;
+        let is_entry = match (&event, &root) {
+            (Event::Start(e) | Event::Empty(e), Some(parent)) if depth == 1 => {
+                e.local_name().as_ref() == b"file-entry" && parent.includes_entry(e, &entities)?
+            }
+            _ => false,
+        };
         check_markup(
             &event,
             root.is_none(),
@@ -519,14 +519,15 @@ fn parse_manifest(member: &str) -> Result<Vec<BundleResource>, KritaError> {
             Event::Start(e) | Event::Empty(e) => {
                 let local = e.local_name();
                 match (depth, &root) {
-                    (0, _) if local.as_ref() == b"manifest" && in_manifest => {
-                        // Keep the bindings inherited by each file-entry. NsReader
-                        // applies an element's declarations to its entire start tag.
-                        root = Some(manifest_prefixes(e, &entities)?);
+                    (0, _) => {
+                        let prefixes = manifest_prefixes(e, &entities)?;
+                        if local.as_ref() != b"manifest" || !prefixes.contains(e.name().prefix()) {
+                            return Err(malformed(format!("{MANIFEST} root is not a manifest")));
+                        }
+                        root = Some(prefixes);
                     }
-                    (0, _) => return Err(malformed(format!("{MANIFEST} root is not a manifest"))),
                     (1, Some(parent)) if is_entry => {
-                        entry = file_entry(parent, e, &entities)?;
+                        entry = file_entry(&parent.named, e, &entities)?;
                         tags_seen = false;
                     }
                     (2, _) if entry.is_some() && local.as_ref() == b"tags" && !tags_seen => {
@@ -568,7 +569,7 @@ fn parse_manifest(member: &str) -> Result<Vec<BundleResource>, KritaError> {
             }
         }
         if depth == 0 && root.is_some() {
-            after_root(member, text, reader.buffer_position(), MANIFEST)?;
+            entities.after_root(text, reader.buffer_position(), MANIFEST)?;
             break;
         }
     }
@@ -578,21 +579,57 @@ fn parse_manifest(member: &str) -> Result<Vec<BundleResource>, KritaError> {
     Ok(entries)
 }
 
+#[derive(Default)]
+struct ManifestPrefixes {
+    named: HashSet<Vec<u8>>,
+    default: bool,
+}
+
+impl ManifestPrefixes {
+    fn contains(&self, prefix: Option<Prefix>) -> bool {
+        prefix.map_or(self.default, |p| self.named.contains(p.as_ref()))
+    }
+
+    /// Qt applies the last declaration of the element's prefix to the
+    /// element name, even when the declaration follows the attributes.
+    fn includes_entry(&self, entry: &BytesStart, entities: &Entities) -> Result<bool, KritaError> {
+        let prefix = entry.name().prefix();
+        let binding = prefix.map_or(PrefixDeclaration::Default, |p| {
+            PrefixDeclaration::Named(p.into_inner())
+        });
+        let mut in_manifest = self.contains(prefix);
+        for attribute in entry.attributes().with_checks(false) {
+            let attribute = attribute.map_err(|e| xml::error(MANIFEST, e))?;
+            if attribute.key.as_namespace_binding() == Some(binding) {
+                let value =
+                    std::str::from_utf8(&attribute.value).map_err(|e| xml::error(MANIFEST, e))?;
+                in_manifest = entities.is_manifest_namespace(value);
+            }
+        }
+        Ok(in_manifest)
+    }
+}
+
 fn manifest_prefixes(
     root: &BytesStart,
     entities: &Entities,
-) -> Result<HashSet<Vec<u8>>, KritaError> {
-    let mut prefixes = HashSet::new();
+) -> Result<ManifestPrefixes, KritaError> {
+    let mut prefixes = ManifestPrefixes::default();
     for attribute in root.attributes().with_checks(false) {
         let attribute = attribute.map_err(|e| xml::error(MANIFEST, e))?;
-        let Some(PrefixDeclaration::Named(prefix)) = attribute.key.as_namespace_binding() else {
+        let Some(binding) = attribute.key.as_namespace_binding() else {
             continue;
         };
         let value = std::str::from_utf8(&attribute.value).map_err(|e| xml::error(MANIFEST, e))?;
-        if entities.is_manifest_namespace(value) {
-            prefixes.insert(prefix.to_vec());
-        } else {
-            prefixes.remove(prefix);
+        let in_manifest = entities.is_manifest_namespace(value);
+        match binding {
+            PrefixDeclaration::Default => prefixes.default = in_manifest,
+            PrefixDeclaration::Named(prefix) if in_manifest => {
+                prefixes.named.insert(prefix.to_vec());
+            }
+            PrefixDeclaration::Named(prefix) => {
+                prefixes.named.remove(prefix);
+            }
         }
     }
     Ok(prefixes)
@@ -650,8 +687,7 @@ fn file_entry(
 /// Reads `meta.xml` as Krita does, by qualified tag names: Krita bundles
 /// before 5 declare no namespaces.
 fn parse_meta(member: &str) -> Result<BundleMeta, KritaError> {
-    let text = member.strip_prefix('\u{feff}').unwrap_or(member);
-    let entities = Entities::before_root(member, text, META)?;
+    let (text, entities) = Entities::before_root(member, META)?;
     let mut reader = Reader::from_str(text);
     let mut meta = BundleMeta::default();
     let mut depth = 0usize;
@@ -700,7 +736,7 @@ fn parse_meta(member: &str) -> Result<BundleMeta, KritaError> {
             }
         }
         if depth == 0 && root {
-            after_root(member, text, reader.buffer_position(), META)?;
+            entities.after_root(text, reader.buffer_position(), META)?;
             break;
         }
     }
