@@ -747,6 +747,29 @@ fn a_repeated_file_entry_attribute_keeps_its_last_value_as_qdom_reads_it() {
 /// the same member text, read from a file with namespace processing for the
 /// manifest and without it for meta, as Krita 5 reads them.
 #[test]
+fn a_malformed_reference_in_an_unused_attribute_fails_as_qdom_fails_it() {
+    let open = |root: &str, title: &str| {
+        let manifest = format!(
+            r#"<m:manifest xmlns:m="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0"{root}><m:file-entry m:media-type="brushes" m:full-path="brushes/a" m:md5sum="a"/></m:manifest>"#
+        );
+        let meta = format!("<meta:meta><dc:title{title}>xy</dc:title></meta:meta>");
+        Bundle::open(&bundle_with_xml(manifest.as_bytes(), meta.as_bytes()))
+            .map(|b| (b.resources().len(), b.meta().elements["dc:title"].clone()))
+    };
+    let (bad, good) = (r#" x="a&b""#, r#" x="a&amp;b""#);
+    for (root, title) in [(bad, ""), ("", bad)] {
+        assert!(
+            matches!(open(root, title), Err(KritaError::Malformed(_))),
+            "{root:?} {title:?}"
+        );
+    }
+    assert_eq!(open(good, good).unwrap(), (1, "xy".to_string()));
+}
+
+/// Each expected result comes from Qt 5.15.7's `QDomDocument::setContent` on
+/// the same member text, read from a file with namespace processing for the
+/// manifest and without it for meta, as Krita 5 reads them.
+#[test]
 fn content_before_a_manifest_or_meta_root_fails_as_qdom_fails_it() {
     let manifest = manifest_listing_a(r#"m:md5sum="a""#);
     let meta = "<meta:meta><dc:title>xy</dc:title></meta:meta>";
