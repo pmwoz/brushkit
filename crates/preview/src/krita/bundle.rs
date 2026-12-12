@@ -15,6 +15,7 @@ use quick_xml::reader::NsReader;
 use quick_xml::Reader;
 use std::char::REPLACEMENT_CHARACTER;
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::ops::Range;
 
 /// The most bytes of a bundle's `META-INF/manifest.xml`. The largest of 9 real
 /// manifests is 71,798 bytes, for 465 entries.
@@ -27,6 +28,8 @@ const MANIFEST: &str = "META-INF/manifest.xml";
 const META: &str = "meta.xml";
 const MANIFEST_NS: &[u8] = b"urn:oasis:names:tc:opendocument:xmlns:manifest:1.0";
 const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
+const QT_READ_BYTES: usize = 1024;
+const BOM: &[u8] = b"\xef\xbb\xbf";
 
 /// A preset read from a bundle. A reader returns one at a time, so the size
 /// of the `Kpp` variant costs nothing worth a box.
@@ -91,10 +94,14 @@ impl<'a> Bundle<'a> {
     /// Opens a bundle: the zip, `META-INF/manifest.xml` and `meta.xml`, which
     /// Krita requires. The zip opens with the guards of [`Zip::open`].
     ///
-    /// Both XML members are read as UTF-8. Each invalid byte becomes U+FFFD
-    /// and the decoded text must fit the member's size limit. If a member
-    /// declares another encoding, invalid UTF-8 fails the read instead.
-    /// Text in that encoding may read differently from Krita.
+    /// Both XML members are read as UTF-8. Invalid bytes become U+FFFD.
+    /// Qt carries an incomplete sequence across a 1,024-byte read boundary.
+    /// If the next read cannot complete it, the prefix becomes one U+FFFD.
+    /// A prefix still incomplete at EOF is dropped. The decoded text must
+    /// fit the member's size limit.
+    ///
+    /// If a member declares another encoding, invalid UTF-8 fails the read
+    /// instead. Text in that encoding may read differently from Krita.
     ///
     /// In UTF-8 members, undeclared entity names read as empty text.
     /// The reader supports predefined entities but does not expand DTD entities.
@@ -241,22 +248,17 @@ fn read_required(zip: &mut Zip, path: &str, limit: usize) -> Result<Vec<u8>, Kri
     read(zip, path, limit)
 }
 
-/// Qt ends the document at U+FFFE or U+FFFF. Each invalid byte before that
-/// point gets its own U+FFFD here, even across device read boundaries (#396).
 fn read_text(zip: &mut Zip, path: &str, limit: usize) -> Result<String, KritaError> {
     let mut bytes = read_required(zip, path, limit)?;
-    let other_encoding = declares_other_encoding(&bytes);
-    if !other_encoding {
-        drop_block_bom(&mut bytes);
+    if declares_other_encoding(&bytes) {
+        return String::from_utf8(bytes).map_err(|e| xml::error(path, e.utf8_error()));
     }
+    apply_qt_read_boundaries(&mut bytes);
     let invalid = match String::from_utf8(bytes) {
         Ok(mut text) => {
-            if !other_encoding {
-                text.truncate(xml::qt_input(&text).len());
-            }
+            text.truncate(xml::qt_input(&text).len());
             return Ok(text);
         }
-        Err(e) if other_encoding => return Err(xml::error(path, e.utf8_error())),
         Err(e) => e,
     };
     let bytes = invalid.as_bytes();
@@ -346,17 +348,84 @@ fn after_root(member: &str, text: &str, root_end: u64, what: &str) -> Result<(),
     }
 }
 
-/// Qt reads a member from its device 1,024 bytes at a time. Until it has
-/// decoded a character outside ASCII, a byte order mark included, it drops a
-/// U+FEFF that is the first character it decodes from a later block.
-fn drop_block_bom(bytes: &mut Vec<u8>) {
-    let Some(offset) = bytes.iter().position(|b| !b.is_ascii()) else {
-        return;
+fn apply_qt_read_boundaries(bytes: &mut Vec<u8>) {
+    const INVALID_UTF8_BYTE: u8 = 0xff;
+    let end = pending_utf8_sequence(bytes).map_or(bytes.len(), |seq| seq.start);
+    let (mut read, mut write) = (0, 0);
+    let mut keep_prefix = |prefix: &mut [u8], resume_at: usize| {
+        prefix.copy_within(read.., write);
+        write += prefix.len() - read;
+        read = resume_at;
     };
-    let end = offset + 2;
-    if end >= 1024 && end % 1024 <= 2 && bytes[offset..].starts_with(b"\xef\xbb\xbf") {
-        bytes.drain(offset..=end);
+    let mut header_done = false;
+    for start in (QT_READ_BYTES..=end).step_by(QT_READ_BYTES) {
+        header_done = header_done || finishes_header(&bytes[start - QT_READ_BYTES..start]);
+        let mut first = start;
+        if let Some(sequence) = pending_utf8_sequence(&bytes[..start]) {
+            let lead = sequence.start;
+            if bytes
+                .get(sequence)
+                .is_some_and(|s| std::str::from_utf8(s).is_ok())
+            {
+                first = lead;
+            } else {
+                bytes[lead] = INVALID_UTF8_BYTE;
+                keep_prefix(&mut bytes[..=lead], start);
+            }
+        }
+        if !header_done && bytes[first..].starts_with(BOM) {
+            keep_prefix(&mut bytes[..first], first + BOM.len());
+            header_done = true;
+        }
+        header_done |= first < start;
     }
+    keep_prefix(&mut bytes[..end], end);
+    bytes.truncate(write);
+}
+
+/// Qt checks continuation byte shape before it checks the scalar value.
+/// Even E0 80 can be pending.
+fn pending_utf8_sequence(bytes: &[u8]) -> Option<Range<usize>> {
+    let tail = bytes.len().saturating_sub(3);
+    let lead = tail
+        + bytes[tail..]
+            .iter()
+            .rposition(|b| !matches!(b, 0x80..=0xbf))?;
+    let needed = match bytes[lead] {
+        0xc2..=0xdf => 2,
+        0xe0..=0xef => 3,
+        0xf0..=0xf4 => 4,
+        _ => return None,
+    };
+    (bytes.len() - lead < needed).then_some(lead..lead + needed)
+}
+
+/// Qt 5.15.7 drops a later block's initial BOM until the scalar decoder
+/// succeeds once. On arm64 its ASCII loop skips eight bytes at a time.
+/// ASCII between non-ASCII bytes in a group or in a short tail reaches
+/// the scalar decoder. Invalid bytes alone never finish the header.
+fn finishes_header(read: &[u8]) -> bool {
+    if read.is_ascii() {
+        return false;
+    }
+    if read.utf8_chunks().any(|chunk| !chunk.valid().is_ascii()) {
+        return true;
+    }
+    let mut rest = read;
+    while let Some(group) = rest.first_chunk::<8>() {
+        let other = |b: &u8| !b.is_ascii();
+        let (Some(first), Some(last)) =
+            (group.iter().position(other), group.iter().rposition(other))
+        else {
+            rest = &rest[group.len()..];
+            continue;
+        };
+        if group[first..=last].iter().any(u8::is_ascii) {
+            return true;
+        }
+        rest = &rest[last + 1..];
+    }
+    rest.iter().any(u8::is_ascii)
 }
 
 fn declares_other_encoding(bytes: &[u8]) -> bool {

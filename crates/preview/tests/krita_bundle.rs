@@ -552,12 +552,6 @@ fn invalid_utf_8_in_a_manifest_or_meta_reads_as_u_fffd_as_qdom_reads_it() {
     ] {
         assert_eq!(title(&[prolog, &invalid].concat()), "x\u{fffd}y");
     }
-    // E2 ends the first 1,024-byte block Qt reads, and 82 starts the second.
-    let spaces = " ".repeat(1023 - b"<meta:meta><dc:title>x".len());
-    assert_eq!(
-        title(&meta(&[spaces.as_bytes(), b"\xe2\x82"].concat())),
-        format!("x{spaces}\u{fffd}\u{fffd}y")
-    );
     let user_defined =
         b"<meta:meta><meta:meta-userdefined meta:name=\"x\xffy\" meta:value=\"a\"/></meta:meta>";
     assert_eq!(
@@ -643,6 +637,101 @@ fn the_decoded_size_limit_counts_only_text_before_the_xml_end_marker() {
     assert!(matches!(open(&inside), Err(KritaError::TooLarge { .. })));
     let after = ["<meta:meta/>\u{fffe}".as_bytes(), &bytes].concat();
     assert_eq!(open(&after), Ok(()));
+}
+
+#[test]
+fn incomplete_utf_8_at_eof_is_ignored_in_both_bundle_members() {
+    let manifest = br#"<m:manifest xmlns:m="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0"/>"#;
+    let meta = b"<meta:meta><dc:title>xy</dc:title></meta:meta>";
+    for suffix in [
+        b"\xc2".as_slice(),
+        b"\xe2\x82",
+        b"\xe0\x80",
+        b"\xf0\x9f\x98",
+        b"\xff",
+    ] {
+        let after = |xml: &[u8]| [xml, suffix].concat();
+        for bytes in [
+            bundle_with_xml(&after(manifest), meta),
+            bundle_with_xml(manifest, &after(meta)),
+        ] {
+            let opened = Bundle::open(&bytes);
+            if suffix == b"\xff" {
+                assert!(matches!(opened, Err(KritaError::Malformed(_))));
+            } else {
+                assert_eq!(
+                    opened.unwrap().meta().elements["dc:title"],
+                    "xy",
+                    "{suffix:x?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn incomplete_utf_8_across_qt_reads_in_a_checksum_and_title() {
+    let checksum = br#"<m:manifest xmlns:m="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0"><m:file-entry m:media-type="brushes" m:full-path="brushes/a" m:md5sum="x"#;
+    let title = b"<meta:meta><dc:title>x";
+    for (offset, raw, expected) in [
+        (1022, b"\xe2\x82".as_slice(), "\u{fffd}"),
+        (1023, b"\xe2\x82", "\u{fffd}\u{fffd}"),
+        (2046, b"\xe2\x82", "\u{fffd}"),
+        (1021, b"\xf0\x9f\x98", "\u{fffd}"),
+        (1022, b"\xf0\x9f\x98", "\u{fffd}\u{fffd}"),
+        (1022, "€".as_bytes(), "€"),
+        (1021, "😀".as_bytes(), "😀"),
+        (1022, b"\xe2\x82\xef\xbb\xbf\xac", "\u{fffd}\u{fffd}"),
+    ] {
+        let field = |head: &[u8], tail: &[u8]| {
+            let padding = " ".repeat(offset - head.len());
+            [head, padding.as_bytes(), raw, tail].concat()
+        };
+        let manifest = field(checksum, br#"y"/></m:manifest>"#);
+        let meta = field(title, b"y</dc:title></meta:meta>");
+        let bytes = bundle_with_xml(&manifest, &meta);
+        let bundle = Bundle::open(&bytes).unwrap();
+        let value = |head: &[u8]| format!("x{}{expected}y", " ".repeat(offset - head.len()));
+        assert_eq!(
+            bundle.resources()[0].md5,
+            value(checksum),
+            "{offset} {raw:x?}"
+        );
+        assert_eq!(
+            bundle.meta().elements["dc:title"],
+            value(title),
+            "{offset} {raw:x?}"
+        );
+    }
+}
+
+#[test]
+fn a_delayed_bom_after_invalid_utf_8_depends_on_the_ascii_tail() {
+    let manifest = manifest(&[]);
+    for (raw, expected) in [
+        (b"\xe2\x82".as_slice(), Some("x\u{fffd}\u{fffd}y")),
+        (b" \xe2\x82", None),
+        (b"\xff", None),
+        (b" \xff", Some("x \u{fffd}y")),
+        (b"\xf0\x9f\x98", None),
+        (b"       \xff \xff", None),
+        ("é".as_bytes(), None),
+    ] {
+        let mut meta = [
+            b"<meta:meta><dc:title>x".as_slice(),
+            raw,
+            b"y</dc:title></meta:meta>",
+        ]
+        .concat();
+        meta.resize(1024, b' ');
+        meta.extend_from_slice(b"\xef\xbb\xbf<?pi?>");
+        let bytes = bundle_with_xml(manifest.as_bytes(), &meta);
+        let opened = Bundle::open(&bytes);
+        match expected {
+            Some(title) => assert_eq!(opened.unwrap().meta().elements["dc:title"], title),
+            None => assert!(matches!(opened, Err(KritaError::Malformed(_))), "{raw:x?}"),
+        }
+    }
 }
 
 /// Each expected result comes from Qt 5.15.7's `QDomDocument::setContent` on
