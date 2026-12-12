@@ -16,7 +16,9 @@ brushkit-preview = { path = "crates/preview", version = "0.16.2", default-featur
 thiserror = "2"
 byteorder = "1"
 flate2 = { version = "1.1.10", features = ["zlib-rs"] }
-unicode-general-category = "1.1.0"
+# Exact pin: Krita's Qt 5.15.7 reads XML names by Unicode 13.0, the data of
+# 0.4.0. Later versions add letters and marks that Qt rejects in a name.
+unicode-general-category = "=0.4.0"
 # The Krita reader's XML and base64. plist 1.8 already depends on both, so
 # they add no crate to the tree. The reader uses quick-xml's 0.38 event API,
 # which reports entity references as their own events.
