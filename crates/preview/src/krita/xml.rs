@@ -26,7 +26,6 @@ pub(super) fn name(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }
 
-/// An element's attributes by qualified name, their values unescaped.
 pub(super) fn attributes(
     attributes: &mut Attributes,
     what: &str,

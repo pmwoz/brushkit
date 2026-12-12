@@ -301,6 +301,9 @@ fn parse_preset(xml: &str, version: KppVersion) -> Result<Parts, KritaError> {
                 for attribute in e.attributes().with_checks(false) {
                     let attribute = attribute.map_err(|e| xml::error(WHAT, e))?;
                     check_name(attribute.key.as_ref())?;
+                    if attribute.value.contains(&b'<') {
+                        return Err(malformed("preset XML attribute contains a literal '<'"));
+                    }
                 }
                 if open.is_some() {
                     // Text of a nested element counts toward the open one's.
@@ -1687,6 +1690,22 @@ pub(super) mod tests {
                 .collect::<Vec<_>>(),
             ["b"]
         );
+    }
+
+    #[test]
+    fn an_attribute_cannot_contain_a_literal_less_than_even_when_overwritten() {
+        for text in [
+            r#"<Preset name="a<b" name="c" paintopid="paintbrush"/>"#,
+            r#"<Preset name="a" name="b<c" paintopid="paintbrush"/>"#,
+            r#"<Preset name="P" paintopid="paintbrush"><x a="<"/></Preset>"#,
+        ] {
+            assert!(
+                matches!(parse_kpp(&kpp("5.0", text)), Err(KritaError::Malformed(_))),
+                "{text}"
+            );
+        }
+        let escaped = r#"<Preset name="a" name="b&lt;c" paintopid="paintbrush"/>"#;
+        assert_eq!(parse_kpp(&kpp("5.0", escaped)).unwrap().name, "b<c");
     }
 
     /// Qt 5.15.7's `QDomDocument::setContent` fails each malformed attribute
