@@ -244,8 +244,11 @@ fn read_required(zip: &mut Zip, path: &str, limit: usize) -> Result<Vec<u8>, Kri
 /// Qt ends the document at U+FFFE or U+FFFF. Each invalid byte before that
 /// point gets its own U+FFFD here, even across device read boundaries (#396).
 fn read_text(zip: &mut Zip, path: &str, limit: usize) -> Result<String, KritaError> {
-    let bytes = read_required(zip, path, limit)?;
+    let mut bytes = read_required(zip, path, limit)?;
     let other_encoding = declares_other_encoding(&bytes);
+    if !other_encoding {
+        drop_block_bom(&mut bytes);
+    }
     let invalid = match String::from_utf8(bytes) {
         Ok(mut text) => {
             if !other_encoding {
@@ -329,14 +332,7 @@ fn after_root(member: &str, text: &str, root_end: u64, what: &str) -> Result<(),
     if declares_other_encoding(member.as_bytes()) {
         return Ok(());
     }
-    let rest = &text[root_end as usize..];
-    let start = member.len() - rest.len();
-    let rest: String = rest
-        .char_indices()
-        .filter(|&(i, c)| !(c == '\u{feff}' && qt_drops_feff_at(member.as_bytes(), start + i)))
-        .map(|(_, c)| c)
-        .collect();
-    match qt_reads_after_root(&rest) {
+    match qt_reads_after_root(&text[root_end as usize..]) {
         true => Ok(()),
         false => Err(malformed(format!("{what} fails after its root"))),
     }
@@ -345,9 +341,14 @@ fn after_root(member: &str, text: &str, root_end: u64, what: &str) -> Result<(),
 /// Qt reads a member from its device 1,024 bytes at a time. Until it has
 /// decoded a character outside ASCII, a byte order mark included, it drops a
 /// U+FEFF that is the first character it decodes from a later block.
-fn qt_drops_feff_at(bytes: &[u8], offset: usize) -> bool {
+fn drop_block_bom(bytes: &mut Vec<u8>) {
+    let Some(offset) = bytes.iter().position(|b| !b.is_ascii()) else {
+        return;
+    };
     let end = offset + 2;
-    end >= 1024 && end % 1024 <= 2 && bytes[..offset].is_ascii()
+    if end >= 1024 && end % 1024 <= 2 && bytes[offset..].starts_with(b"\xef\xbb\xbf") {
+        bytes.drain(offset..=end);
+    }
 }
 
 fn declares_other_encoding(bytes: &[u8]) -> bool {
@@ -358,7 +359,12 @@ fn declares_other_encoding(bytes: &[u8]) -> bool {
         .is_some_and(|name| !name.is_ok_and(|name| name.eq_ignore_ascii_case(b"utf-8")))
 }
 
-fn check_markup(event: &Event, before_root: bool, what: &str) -> Result<(), KritaError> {
+fn check_markup(
+    event: &Event,
+    before_root: bool,
+    what: &str,
+    check_non_ascii: bool,
+) -> Result<(), KritaError> {
     let check_name = |name: &[u8]| {
         if std::str::from_utf8(name).is_ok_and(is_name) {
             Ok(())
@@ -379,7 +385,7 @@ fn check_markup(event: &Event, before_root: bool, what: &str) -> Result<(), Krit
                 }
                 let value =
                     std::str::from_utf8(&attribute.value).map_err(|e| xml::error(what, e))?;
-                if first_bad_reference(value).is_some() {
+                if (check_non_ascii || value.is_ascii()) && first_bad_reference(value).is_some() {
                     return Err(malformed(format!(
                         "{what} attribute has a malformed reference"
                     )));
@@ -420,9 +426,17 @@ fn parse_manifest(member: &str) -> Result<Vec<BundleResource>, KritaError> {
         let (namespace, event) = reader
             .read_resolved_event()
             .map_err(|e| xml::error(MANIFEST, e))?;
-        check_markup(&event, !root, MANIFEST)?;
         let in_manifest =
             matches!(namespace, ResolveResult::Bound(Namespace(ns)) if ns == MANIFEST_NS);
+        let is_entry = depth == 1
+            && in_manifest
+            && matches!(&event, Event::Start(e) | Event::Empty(e) if e.local_name().as_ref() == b"file-entry");
+        check_markup(
+            &event,
+            !root,
+            MANIFEST,
+            is_entry || matches!(entities, Entities::Utf8(_)),
+        )?;
         entities.read_text(&event, tag.as_mut(), MANIFEST)?;
         match &event {
             Event::Start(e) | Event::Empty(e) => {
@@ -430,7 +444,7 @@ fn parse_manifest(member: &str) -> Result<Vec<BundleResource>, KritaError> {
                 match depth {
                     0 if local.as_ref() == b"manifest" && in_manifest => root = true,
                     0 => return Err(malformed(format!("{MANIFEST} root is not a manifest"))),
-                    1 if local.as_ref() == b"file-entry" && in_manifest => {
+                    1 if is_entry => {
                         entry = file_entry(&reader, e, &entities)?;
                         tags_seen = false;
                     }
@@ -532,7 +546,7 @@ fn parse_meta(member: &str) -> Result<BundleMeta, KritaError> {
     let mut open: Option<(String, Text)> = None;
     loop {
         let event = reader.read_event().map_err(|e| xml::error(META, e))?;
-        check_markup(&event, !root, META)?;
+        check_markup(&event, !root, META, matches!(entities, Entities::Utf8(_)))?;
         entities.read_text(&event, open.as_mut().map(|(_, text)| text), META)?;
         match &event {
             Event::Start(e) | Event::Empty(e) => {

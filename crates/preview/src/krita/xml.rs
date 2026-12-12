@@ -44,9 +44,8 @@ pub(super) fn attributes(
     Ok(values)
 }
 
-/// An attribute value as QDom reads it. QDom joins the UTF-16 units of its
-/// references, so two surrogate references can form one character. A lone
-/// surrogate reads as U+FFFD.
+/// QDom joins the UTF-16 units of adjacent references. Conversion to a Rust
+/// string replaces unpaired surrogates with U+FFFD.
 pub(super) fn attribute_value(
     value: &str,
     what: &str,
