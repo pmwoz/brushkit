@@ -1,6 +1,8 @@
 //! Krita resource bundles, `.bundle`: a zip with a manifest of its resources.
 
-use super::brush::{is_name, qt_entity, qt_input_after_prolog, qt_reads_after_root, Declared};
+use super::brush::{
+    first_bad_reference, is_name, qt_entity, qt_input_after_prolog, qt_reads_after_root, Declared,
+};
 use super::kpp::{self, KppPreset, Resource};
 use super::mypaint::{self, MyPaintPreset};
 use super::xml::{self, attributes, Text};
@@ -94,9 +96,8 @@ impl<'a> Bundle<'a> {
     /// declares another encoding, invalid UTF-8 fails the read instead.
     /// Text in that encoding may read differently from Krita.
     ///
-    /// A reference to an entity the member's document type cannot declare
-    /// reads as empty text, as in Qt. One it may declare fails, because this
-    /// reader expands no entity.
+    /// In UTF-8 members, undeclared entity names read as empty text.
+    /// The reader supports predefined entities but does not expand DTD entities.
     ///
     /// The resource list follows Krita's: a manifest entry without a
     /// `full-path`, `media-type` or `md5sum` is skipped, an entry whose member
@@ -280,34 +281,53 @@ fn read_text(zip: &mut Zip, path: &str, limit: usize) -> Result<String, KritaErr
     Ok(text)
 }
 
-/// The entities the document type of `member` may declare, once what comes
-/// before its root reads as in QDom. A member that declares another encoding
-/// is not checked before or after its root, because brushkit does not decode
-/// it as Qt does (#377), so it has `None`.
-fn before_root(member: &str, text: &str, what: &str) -> Result<Option<Declared>, KritaError> {
-    if declares_other_encoding(member.as_bytes()) {
-        return Ok(None);
-    }
-    match qt_input_after_prolog(text) {
-        Some((_, declared)) => Ok(Some(declared)),
-        None => Err(malformed(format!("{what} fails before its root"))),
-    }
+enum Entities {
+    Utf8(Declared),
+    PredefinedOnly,
 }
 
-/// The text QDom reads for `&name;`, as [`qt_entity`] finds it. Without the
-/// declared entities, only a predefined one reads.
-fn entity(declared: Option<&Declared>, name: &str) -> Option<&'static str> {
-    match declared {
-        Some(declared) => qt_entity(name, declared),
-        None => resolve_predefined_entity(name),
+impl Entities {
+    /// A member that declares another encoding is not checked before or after its
+    /// root, because brushkit does not decode it as Qt does (#377).
+    fn before_root(member: &str, text: &str, what: &str) -> Result<Self, KritaError> {
+        if declares_other_encoding(member.as_bytes()) {
+            return Ok(Self::PredefinedOnly);
+        }
+        qt_input_after_prolog(text)
+            .map(|(_, declared)| Self::Utf8(declared))
+            .ok_or_else(|| malformed(format!("{what} fails before its root")))
     }
-}
 
-/// QDom leaves out a reference to an entity the document type cannot declare
-/// and ends the text node there.
-fn qt_omits(event: &Event, declared: Option<&Declared>) -> bool {
-    matches!(event, Event::GeneralRef(r)
-        if r.decode().is_ok_and(|name| entity(declared, &name) == Some("")))
+    fn resolve(&self, name: &str) -> Option<&'static str> {
+        match self {
+            Self::Utf8(declared) => qt_entity(name, declared),
+            Self::PredefinedOnly => resolve_predefined_entity(name),
+        }
+    }
+
+    fn read_text(
+        &self,
+        event: &Event,
+        text: Option<&mut Text>,
+        what: &str,
+    ) -> Result<(), KritaError> {
+        match (event, text) {
+            // QDom ends the text node even when the reference contributes no text.
+            (Event::GeneralRef(r), text)
+                if r.decode().is_ok_and(|name| self.resolve(&name) == Some("")) =>
+            {
+                if let Some(text) = text {
+                    text.end_node();
+                }
+            }
+            (_, Some(text)) => text.push(event, what)?,
+            (Event::GeneralRef(r), None) => {
+                xml::reference(r, what)?;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
 }
 
 fn after_root(member: &str, text: &str, root_end: u64, what: &str) -> Result<(), KritaError> {
@@ -370,6 +390,9 @@ fn check_markup(event: &Event, before_root: bool, what: &str) -> Result<(), Krit
         Event::Text(t) if before_root && !t.iter().all(u8::is_ascii_whitespace) => {
             return Err(malformed(format!("{what} has text before its root")));
         }
+        Event::Text(t) if t.windows(3).any(|s| s == b"]]>") => {
+            return Err(malformed(format!("{what} has ']]>' outside CDATA")));
+        }
         _ => {}
     }
     Ok(())
@@ -380,8 +403,7 @@ fn check_markup(event: &Event, before_root: bool, what: &str) -> Result<(), Krit
 /// child in that namespace is an entry, its attributes in that namespace too.
 fn parse_manifest(member: &str) -> Result<Vec<BundleResource>, KritaError> {
     let text = member.strip_prefix('\u{feff}').unwrap_or(member);
-    let declared = before_root(member, text, MANIFEST)?;
-    let declared = declared.as_ref();
+    let entities = Entities::before_root(member, text, MANIFEST)?;
     let mut reader = NsReader::from_str(text);
     let mut entries: Vec<BundleResource> = Vec::new();
     let mut index = HashMap::new();
@@ -399,14 +421,7 @@ fn parse_manifest(member: &str) -> Result<Vec<BundleResource>, KritaError> {
         check_markup(&event, !root, MANIFEST)?;
         let in_manifest =
             matches!(namespace, ResolveResult::Bound(Namespace(ns)) if ns == MANIFEST_NS);
-        let omitted = qt_omits(&event, declared);
-        if let Some(text) = &mut tag {
-            if omitted {
-                text.end_node();
-            } else {
-                text.push(&event, MANIFEST)?;
-            }
-        }
+        entities.read_text(&event, tag.as_mut(), MANIFEST)?;
         match &event {
             Event::Start(e) | Event::Empty(e) => {
                 let local = e.local_name();
@@ -414,7 +429,7 @@ fn parse_manifest(member: &str) -> Result<Vec<BundleResource>, KritaError> {
                     0 if local.as_ref() == b"manifest" && in_manifest => root = true,
                     0 => return Err(malformed(format!("{MANIFEST} root is not a manifest"))),
                     1 if local.as_ref() == b"file-entry" && in_manifest => {
-                        entry = file_entry(&reader, e, declared)?;
+                        entry = file_entry(&reader, e, &entities)?;
                         tags_seen = false;
                     }
                     2 if entry.is_some() && local.as_ref() == b"tags" && !tags_seen => {
@@ -431,9 +446,6 @@ fn parse_manifest(member: &str) -> Result<Vec<BundleResource>, KritaError> {
                 }
             }
             Event::End(_) => depth -= 1,
-            Event::GeneralRef(r) if !omitted => {
-                xml::reference(r, MANIFEST)?;
-            }
             Event::Eof => break,
             _ => {}
         }
@@ -475,11 +487,15 @@ fn parse_manifest(member: &str) -> Result<Vec<BundleResource>, KritaError> {
 fn file_entry(
     reader: &NsReader<&[u8]>,
     element: &quick_xml::events::BytesStart,
-    declared: Option<&Declared>,
+    entities: &Entities,
 ) -> Result<Option<BundleResource>, KritaError> {
     let (mut path, mut resource_type, mut md5) = (None, None, None);
     for attribute in element.attributes().with_checks(false) {
         let attribute = attribute.map_err(|e| xml::error(MANIFEST, e))?;
+        let value = std::str::from_utf8(&attribute.value).map_err(|e| xml::error(MANIFEST, e))?;
+        if first_bad_reference(value).is_some() {
+            return Err(malformed("file-entry attribute has a malformed reference"));
+        }
         let (namespace, local) = reader.resolve_attribute(attribute.key);
         if !matches!(namespace, ResolveResult::Bound(Namespace(ns)) if ns == MANIFEST_NS) {
             continue;
@@ -491,7 +507,7 @@ fn file_entry(
             _ => continue,
         };
         let value = attribute
-            .unescape_value_with(|name| entity(declared, name))
+            .unescape_value_with(|name| entities.resolve(name))
             .map_err(|e| xml::error(MANIFEST, e))?;
         *slot = Some(value.into_owned());
     }
@@ -510,8 +526,7 @@ fn file_entry(
 /// before 5 declare no namespaces.
 fn parse_meta(member: &str) -> Result<BundleMeta, KritaError> {
     let text = member.strip_prefix('\u{feff}').unwrap_or(member);
-    let declared = before_root(member, text, META)?;
-    let declared = declared.as_ref();
+    let entities = Entities::before_root(member, text, META)?;
     let mut reader = Reader::from_str(text);
     let mut meta = BundleMeta::default();
     let mut depth = 0usize;
@@ -520,14 +535,7 @@ fn parse_meta(member: &str) -> Result<BundleMeta, KritaError> {
     loop {
         let event = reader.read_event().map_err(|e| xml::error(META, e))?;
         check_markup(&event, !root, META)?;
-        let omitted = qt_omits(&event, declared);
-        if let Some((_, text)) = &mut open {
-            if omitted {
-                text.end_node();
-            } else {
-                text.push(&event, META)?;
-            }
-        }
+        entities.read_text(&event, open.as_mut().map(|(_, text)| text), META)?;
         match &event {
             Event::Start(e) | Event::Empty(e) => {
                 match depth {
@@ -537,7 +545,7 @@ fn parse_meta(member: &str) -> Result<BundleMeta, KritaError> {
                         // Qt keeps the last value of a repeated attribute.
                         let mut attrs =
                             attributes(e.attributes().with_checks(false), META, |name| {
-                                entity(declared, name)
+                                entities.resolve(name)
                             })?;
                         meta.user_defined.push((
                             attrs.remove("meta:name").unwrap_or_default(),
@@ -552,9 +560,6 @@ fn parse_meta(member: &str) -> Result<BundleMeta, KritaError> {
                 }
             }
             Event::End(_) => depth -= 1,
-            Event::GeneralRef(r) if !omitted => {
-                xml::reference(r, META)?;
-            }
             Event::Eof => break,
             _ => {}
         }

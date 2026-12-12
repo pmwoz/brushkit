@@ -699,8 +699,6 @@ fn a_repeated_user_defined_attribute_keeps_its_last_value_as_qdom_reads_it() {
     }
 }
 
-/// A manifest whose one entry lists `brushes/a`, the member
-/// [`bundle_with_xml`] adds, with `attributes` after its type and path.
 fn manifest_listing_a(attributes: &str) -> String {
     format!(
         r#"<m:manifest xmlns:m="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0"><m:file-entry m:media-type="brushes" m:full-path="brushes/a" {attributes}/></m:manifest>"#
@@ -732,10 +730,17 @@ fn a_repeated_file_entry_attribute_keeps_its_last_value_as_qdom_reads_it() {
             "{attributes}"
         );
     }
-    assert!(matches!(
-        open(r#"m:md5sum="a" x=1"#),
-        Err(KritaError::Malformed(_))
-    ));
+    for attributes in [
+        r#"m:md5sum="a" x=1"#,
+        r#"m:md5sum="a" x="a&b""#,
+        r#"m:md5sum="a" x="a&b" x="good""#,
+        r#"m:md5sum="a" x="1" x="&1bad;""#,
+    ] {
+        assert!(
+            matches!(open(attributes), Err(KritaError::Malformed(_))),
+            "{attributes}"
+        );
+    }
 }
 
 /// Each expected result comes from Qt 5.15.7's `QDomDocument::setContent` on
@@ -791,12 +796,10 @@ fn an_undeclared_entity_reads_as_empty_text_as_qdom_reads_it() {
     let (plain_manifest, plain_meta) = (manifest("a"), title("xy"));
     let open = |manifest: &str, meta: &str| {
         Bundle::open(&bundle_with_xml(manifest.as_bytes(), meta.as_bytes())).map(|b| {
-            let md5: Vec<_> = b.resources().iter().map(|r| r.md5.clone()).collect();
-            (md5.concat(), b.meta().clone())
+            assert_eq!(b.resources().len(), 1);
+            (b.resources()[0].md5.clone(), b.meta().clone())
         })
     };
-    // The md5, the title and the user-defined value each read from
-    // `reference` after `prolog`.
     let fields = |prolog: &str, reference: &str| {
         let user_defined =
             format!(r#"<meta:meta-userdefined meta:name="t" meta:value="{reference}"/>"#);
@@ -828,6 +831,10 @@ fn an_undeclared_entity_reads_as_empty_text_as_qdom_reads_it() {
             );
         }
     }
+    assert!(matches!(
+        open(&plain_manifest, &title("]]>&foo;")),
+        Err(KritaError::Malformed(_))
+    ));
     let repeated =
         meta(r#"<meta:meta-userdefined meta:name="&foo;" meta:name="c" meta:value="v"/>"#);
     assert_eq!(
