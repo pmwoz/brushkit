@@ -2,8 +2,8 @@
 //! chunks carry the preset.
 
 use super::brush::{
-    is_name, qt_entity, qt_input_after_prolog, qt_reads_after_root, read_brush, BrushDefinition,
-    Tip,
+    first_bad_reference, is_name, qt_entity, qt_input_after_prolog, qt_reads_after_root,
+    read_brush, BrushDefinition, Tip,
 };
 use super::xml::{self, Text};
 use super::{malformed, png_text, too_large, KritaError};
@@ -287,9 +287,15 @@ fn parse_preset(xml: &str, version: KppVersion) -> Result<Parts, KritaError> {
     let mut open: Option<(Open, usize, Text)> = None;
     loop {
         let event = reader.read_event().map_err(|e| xml::error(WHAT, e))?;
+        // QDom leaves out a reference to an entity the document type cannot
+        // declare and ends the text node there.
+        let omitted = matches!(&event, Event::GeneralRef(r)
+            if r.decode().is_ok_and(|name| entity(&name) == Some("")));
         if let Some((_, at, text)) = &mut open {
             let closes = matches!(event, Event::End(_)) && depth == *at + 1;
-            if !closes {
+            if omitted {
+                text.end_node();
+            } else if !closes {
                 text.push(&event, WHAT)?;
             }
         }
@@ -301,8 +307,13 @@ fn parse_preset(xml: &str, version: KppVersion) -> Result<Parts, KritaError> {
                 for attribute in e.attributes().with_checks(false) {
                     let attribute = attribute.map_err(|e| xml::error(WHAT, e))?;
                     check_name(attribute.key.as_ref())?;
-                    if attribute.value.contains(&b'<') {
+                    let value =
+                        std::str::from_utf8(&attribute.value).map_err(|e| xml::error(WHAT, e))?;
+                    if value.contains('<') {
                         return Err(malformed("preset XML attribute contains a literal '<'"));
+                    }
+                    if first_bad_reference(value).is_some() {
+                        return Err(malformed("preset XML attribute has a malformed reference"));
                     }
                 }
                 if open.is_some() {
@@ -349,7 +360,7 @@ fn parse_preset(xml: &str, version: KppVersion) -> Result<Parts, KritaError> {
                     in_resources = None;
                 }
             }
-            Event::GeneralRef(r) => {
+            Event::GeneralRef(r) if !omitted => {
                 xml::reference(r, WHAT)?;
             }
             Event::PI(pi) => {
@@ -360,6 +371,7 @@ fn parse_preset(xml: &str, version: KppVersion) -> Result<Parts, KritaError> {
                 }
             }
             Event::Decl(_) => return Err(malformed("preset XML declaration inside the root")),
+            Event::DocType(_) => return Err(malformed("preset XML document type inside the root")),
             Event::Eof => break,
             _ => {}
         }
@@ -513,6 +525,17 @@ pub(super) mod tests {
             (b"tEXt", &version_chunk),
             (b"zTXt", &preset_chunk),
         ])
+    }
+
+    fn read_itxt_preset(prolog: &str, inside: &str) -> Result<KppPreset, KritaError> {
+        let text = format!(r#"{prolog}<Preset name="P" paintopid="paintbrush">{inside}</Preset>"#);
+        let chunk = [b"preset\0\x01\0\0\0".as_slice(), &zlib(text.as_bytes())].concat();
+        parse_kpp(&png(&[
+            (b"IHDR", &[0, 0, 0, 1, 0, 0, 0, 1, 8, 0, 0, 0, 0]),
+            (b"tEXt", b"version\x005.0"),
+            (b"iTXt", &chunk),
+            (b"IDAT", &zlib(&[0, 0])),
+        ]))
     }
 
     pub(in crate::krita) const LINKED: &str = r#"<Preset name="Ring_Tip" paintopid="paintbrush">
@@ -1407,6 +1430,7 @@ pub(super) mod tests {
             r#"<Preset name="&e;" paintopid="paintbrush"/>"#,
             r#"<Preset name="P" paintopid="paintbrush"><param name="&e;">v</param></Preset>"#,
             r#"<Preset name="P" paintopid="paintbrush"><resources><resource type="brushes" name="&e;" filename="t.png" md5sum="m">AAAA</resource></resources></Preset>"#,
+            r#"<Preset name="P" paintopid="paintbrush"><param name="a" type="string">x&e;y</param></Preset>"#,
         ] {
             assert!(
                 matches!(
@@ -1429,6 +1453,42 @@ pub(super) mod tests {
             assert!(
                 matches!(read(&text), Err(KritaError::Malformed(_))),
                 "{text:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_undeclared_entity_in_preset_text_is_left_out_as_qdom_reads_it() {
+        let param = |value: &str| format!(r#"<param name="a" type="string">{value}</param>"#);
+        for (value, text) in [
+            ("x&e;y", "xy"),
+            (" &e;y", "y"),
+            ("x&e; ", "x"),
+            ("x &e; y", "x  y"),
+            ("x&amp;&e;&#89;", "x&Y"),
+            ("x<![CDATA[&e;]]>y", "x&e;y"),
+        ] {
+            let params = read_itxt_preset("", &param(value)).unwrap().params;
+            assert_eq!(params["a"], ParamValue::Text(text.into()), "{value:?}");
+        }
+        let resource = r#"<resources><resource type="brushes" name="T" filename="t.png">AA&e;EC</resource></resources>"#;
+        let preset = read_itxt_preset("", resource).unwrap();
+        assert_eq!(preset.resources[0].bytes, [0, 1, 2]);
+        assert_eq!(read_itxt_preset("", "<x>x&e;y</x>").unwrap().name, "P");
+        for (prolog, value) in [
+            ("", "x&1;y"),
+            ("", "x&e"),
+            (
+                r#"<!DOCTYPE Preset [<!ENTITY % d "<!ENTITY e 'v'>"> %d;]>"#,
+                "x&e;y",
+            ),
+        ] {
+            assert!(
+                matches!(
+                    read_itxt_preset(prolog, &param(value)),
+                    Err(KritaError::Malformed(_))
+                ),
+                "{prolog}{value}"
             );
         }
     }
@@ -1712,12 +1772,7 @@ pub(super) mod tests {
     /// below on an element the preset does not read, and reads the rest.
     #[test]
     fn a_malformed_attribute_on_a_skipped_element_fails_as_qdom_fails_it() {
-        let preset = |child: &str| {
-            parse_kpp(&kpp(
-                "5.0",
-                &format!(r#"<Preset name="P" paintopid="paintbrush">{child}</Preset>"#),
-            ))
-        };
+        let preset = |child: &str| read_itxt_preset("", child);
         for child in [
             "<x a/>",
             "<x a></x>",
@@ -1726,13 +1781,20 @@ pub(super) mod tests {
             "<x a=1/>",
             r#"<x a="x" a="y" b/>"#,
             r#"<param name="a"><x a b="1"/></param>"#,
+            r#"<x a="&amp"/>"#,
+            r#"<param name="a" type="string"><x a="&amp"></x></param>"#,
         ] {
             assert!(
                 matches!(preset(child), Err(KritaError::Malformed(_))),
                 "{child}"
             );
         }
-        for child in [r#"<x a="x" a="y"/>"#, r#"<x a = "1"/>"#] {
+        for child in [
+            r#"<x a="x" a="y"/>"#,
+            r#"<x a = "1"/>"#,
+            r#"<x a="&amp;"/>"#,
+            r#"<x a="&e;"/>"#,
+        ] {
             assert_eq!(preset(child).unwrap().name, "P", "{child}");
         }
     }
@@ -1765,6 +1827,21 @@ pub(super) mod tests {
         ] {
             assert_eq!(parse_kpp(&kpp("5.0", &text)).unwrap().name, "P", "{text}");
         }
+    }
+
+    #[test]
+    fn a_document_type_inside_the_root_fails_as_qdom_fails_it() {
+        for inside in [
+            "<!DOCTYPE x>",
+            r#"<param name="a" type="string">x<!DOCTYPE x>y</param>"#,
+        ] {
+            assert!(
+                matches!(read_itxt_preset("", inside), Err(KritaError::Malformed(_))),
+                "{inside}"
+            );
+        }
+        let prolog = read_itxt_preset("<!DOCTYPE Preset>", "").unwrap();
+        assert_eq!(prolog.name, "P");
     }
 
     #[test]
