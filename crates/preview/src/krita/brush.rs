@@ -5,7 +5,7 @@
 use super::xml::qt_input;
 use super::{malformed, too_large, KritaError, MAX_PRESET_XML_BYTES};
 use quick_xml::escape::resolve_predefined_entity;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::mem;
 use unicode_general_category::{get_general_category, GeneralCategory};
 
@@ -120,9 +120,7 @@ const WHAT: &str = "brush_definition";
 /// `<Brush>` reads up to the first error, and `None` means Krita finds no
 /// brush. This does not check the grammar of the declarations inside a
 /// document type's internal subset or expand the entities they declare: a
-/// reference it reads to a declared general entity fails. That includes an
-/// entity declared in the text of a parameter entity the subset refers to, up
-/// to the two levels Qt reads.
+/// reference it reads to a declared general entity fails.
 pub(super) fn read_brush(text: &str) -> Result<Option<BrushDefinition>, KritaError> {
     let mut s = Scan::new(text);
     if !(s.prolog() && s.eat("<")) {
@@ -133,18 +131,34 @@ pub(super) fn read_brush(text: &str) -> Result<Option<BrushDefinition>, KritaErr
 
 pub(super) fn qt_input_after_prolog(text: &str) -> Option<(&str, Declared)> {
     let mut s = Scan::new(text);
-    s.prolog().then_some((
-        s.rest,
-        Declared {
-            names: s.declared_entities,
-            may_declare_any_name: s.references_internal_parameter_entity,
-        },
-    ))
+    s.prolog().then_some((s.rest, s.declared))
 }
 
+#[derive(Default)]
 pub(super) struct Declared {
-    names: BTreeSet<String>,
+    names: BTreeMap<String, Entity>,
     may_declare_any_name: bool,
+}
+
+enum Entity {
+    General,
+    ExternalParameter,
+    Parameter(String),
+    UnsupportedParameter,
+    Scanned,
+    OpensInstruction,
+}
+
+enum SubsetEnd {
+    Closed,
+    InInstruction,
+    Stopped,
+}
+
+impl Declared {
+    fn is_general(&self, name: &str) -> bool {
+        matches!(self.names.get(name), Some(Entity::General))
+    }
 }
 
 /// The text QDom reads for `&name;`: a predefined entity's, or empty text
@@ -156,7 +170,7 @@ pub(super) fn qt_entity(name: &str, declared: &Declared) -> Option<&'static str>
     }
     match resolve_predefined_entity(name) {
         Some(text) => Some(text),
-        None if declared.may_declare_any_name || declared.names.contains(name) => None,
+        None if declared.may_declare_any_name || declared.is_general(name) => None,
         None => Some(""),
     }
 }
@@ -182,27 +196,14 @@ pub(super) fn qt_reads_after_root(text: &str) -> bool {
 
 struct Scan<'a> {
     rest: &'a str,
-    declared_entities: BTreeSet<String>,
-    /// The replacement text of each parameter entity's first declaration
-    /// until a reference reads it. `None` for a text this does not read: an
-    /// external one, one declared in another's text and one whose value
-    /// refers to a parameter entity.
-    parameter_entities: BTreeMap<String, Option<String>>,
-    internal_parameter_entities: BTreeSet<&'a str>,
-    references_internal_parameter_entity: bool,
-    /// How many parameter entity texts the scan is inside.
-    depth: u8,
+    declared: Declared,
 }
 
 impl<'a> Scan<'a> {
     fn new(text: &'a str) -> Self {
         Scan {
             rest: qt_input(text),
-            declared_entities: BTreeSet::new(),
-            parameter_entities: BTreeMap::new(),
-            internal_parameter_entities: BTreeSet::new(),
-            references_internal_parameter_entity: false,
-            depth: 0,
+            declared: Declared::default(),
         }
     }
 
@@ -311,7 +312,7 @@ impl<'a> Scan<'a> {
                 Some(code) => units.push(code as u16),
                 None => match resolve_predefined_entity(reference) {
                     Some(text) => units.extend(text.encode_utf16()),
-                    None if self.declared_entities.contains(reference) => {
+                    None if self.declared.is_general(reference) => {
                         return Err(malformed(format!(
                             "{WHAT} uses &{reference};, which its document type declares"
                         )))
@@ -382,7 +383,7 @@ impl<'a> Scan<'a> {
             self.space();
         }
         if self.eat("[") {
-            if !self.subset() {
+            if !matches!(self.subset(0), SubsetEnd::Closed) {
                 return false;
             }
             self.space();
@@ -390,88 +391,108 @@ impl<'a> Scan<'a> {
         self.eat(">")
     }
 
-    fn subset(&mut self) -> bool {
+    fn subset(&mut self, parameter_depth: u8) -> SubsetEnd {
         loop {
             self.space();
             if self.eat("]") {
-                return true;
+                return SubsetEnd::Closed;
             }
             let read = if self.eat("<!--") {
                 self.comment()
             } else if self.eat("<?") {
-                self.instruction(false)
-            } else if self.eat("%") {
-                match self.name() {
-                    Some(name) if self.eat(";") => {
-                        self.references_internal_parameter_entity |=
-                            self.internal_parameter_entities.contains(name);
-                        self.include(name);
-                        true
-                    }
-                    _ => false,
+                if !self.instruction(false) {
+                    return SubsetEnd::InInstruction;
                 }
+                true
+            } else if self.eat("%") {
+                let Some(name) = self.name().filter(|_| self.eat(";")) else {
+                    return SubsetEnd::Stopped;
+                };
+                let opens_instruction = self.include_parameter(name, parameter_depth);
+                if opens_instruction && self.until("?>").is_none() {
+                    return SubsetEnd::InInstruction;
+                }
+                true
             } else if self.eat("<!ATTLIST") {
                 self.markup_declaration(true)
             } else if self.eat("<!ENTITY") {
-                let spaced = self.space();
-                let parameter = self.eat("%");
-                if parameter && !(spaced && self.space()) {
-                    return false;
-                }
-                if let Some(name) = self.name() {
-                    if !self.space() && parameter {
-                        return false;
-                    }
-                    let internal = self.rest.starts_with(['"', '\'']);
-                    let value = internal.then(|| self.quoted()).flatten();
-                    if internal && !value.is_some_and(percent_signs_start_references) {
-                        return false;
-                    }
-                    if !parameter {
-                        self.declared_entities.insert(name.into());
-                    } else {
-                        if internal {
-                            self.internal_parameter_entities.insert(name);
-                        }
-                        let value = value.filter(|_| self.depth == 0);
-                        self.parameter_entities
-                            .entry(name.into())
-                            .or_insert_with(|| value.and_then(replacement_text));
-                    }
-                }
-                self.markup_declaration(false)
+                self.entity_declaration(parameter_depth)
             } else if self.eat("<!ELEMENT") || self.eat("<!NOTATION") {
                 self.markup_declaration(false)
             } else {
                 false
             };
             if !read {
-                return false;
+                return SubsetEnd::Stopped;
             }
         }
     }
 
-    /// Reads the declarations in the text of the parameter entity `name`, as
-    /// QDom includes it at a reference. Qt 5.15.7 fails a declaration or a
-    /// reference three levels deep, so a text there is not read. Each text is
-    /// read at its first reference only.
-    fn include(&mut self, name: &str) {
-        if self.depth == 2 {
-            return;
+    fn entity_declaration(&mut self, parameter_depth: u8) -> bool {
+        let spaced = self.space();
+        let parameter = self.eat("%");
+        if parameter && !(spaced && self.space()) {
+            return false;
         }
-        let Some(text) = self.parameter_entities.get_mut(name).and_then(Option::take) else {
-            return;
+        let Some(name) = self.name() else {
+            return !parameter && self.markup_declaration(false);
         };
+        if !self.space() && parameter {
+            return false;
+        }
+        let value = if self.rest.starts_with(['"', '\'']) {
+            let Some(value) = self.quoted().filter(|v| percent_signs_start_references(v)) else {
+                return false;
+            };
+            Some(value)
+        } else {
+            None
+        };
+
+        // Qt keeps the first declaration across general and parameter entities.
+        let entry = self.declared.names.entry(name.into());
+        let entity = entry.or_insert_with(|| match (parameter, value) {
+            (false, _) => Entity::General,
+            (true, None) => Entity::ExternalParameter,
+            (true, Some(v)) if parameter_depth == 0 && !v.contains('%') => {
+                Entity::Parameter(replacement_text(v))
+            }
+            _ => Entity::UnsupportedParameter,
+        });
+        if parameter && value.is_some() && matches!(entity, Entity::ExternalParameter) {
+            *entity = Entity::UnsupportedParameter;
+        }
+        self.markup_declaration(false)
+    }
+
+    /// Qt 5.15.7 rejects a third level. A processing instruction can start
+    /// in a replacement and end in the surrounding subset.
+    fn include_parameter(&mut self, name: &str, parameter_depth: u8) -> bool {
+        let Some(entity) = self.declared.names.get_mut(name) else {
+            return false;
+        };
+        if parameter_depth == 2 || matches!(entity, Entity::General | Entity::ExternalParameter) {
+            return false;
+        }
+        self.declared.may_declare_any_name = true;
+        let text = match entity {
+            Entity::Parameter(text) => mem::take(text),
+            Entity::OpensInstruction => return true,
+            _ => return false,
+        };
+        *entity = Entity::Scanned;
         let mut s = Scan {
             rest: &text,
-            declared_entities: mem::take(&mut self.declared_entities),
-            parameter_entities: mem::take(&mut self.parameter_entities),
-            depth: self.depth + 1,
-            ..Scan::new("")
+            declared: mem::take(&mut self.declared),
         };
-        s.subset();
-        self.declared_entities = s.declared_entities;
-        self.parameter_entities = s.parameter_entities;
+        let open = matches!(s.subset(parameter_depth + 1), SubsetEnd::InInstruction);
+        self.declared = s.declared;
+        if open {
+            self.declared
+                .names
+                .insert(name.into(), Entity::OpensInstruction);
+        }
+        open
     }
 
     /// The quoted values of an attribute list are attribute values. Those of
@@ -651,8 +672,6 @@ pub(super) fn first_bad_reference(text: &str) -> Option<usize> {
     })
 }
 
-/// QDom needs each `%` of an entity value to start a parameter entity
-/// reference.
 fn percent_signs_start_references(value: &str) -> bool {
     value
         .split('%')
@@ -660,13 +679,7 @@ fn percent_signs_start_references(value: &str) -> bool {
         .all(|part| part.split_once(';').is_some_and(|(name, _)| is_name(name)))
 }
 
-/// An entity value with its character references read, as QDom stores it.
-/// `None` when it refers to a parameter entity, whose text QDom reads into
-/// it.
-fn replacement_text(value: &str) -> Option<String> {
-    if value.contains('%') {
-        return None;
-    }
+fn replacement_text(value: &str) -> String {
     let mut parts = value.split('&');
     let mut text = parts.next().unwrap_or_default().to_string();
     for part in parts {
@@ -684,7 +697,7 @@ fn replacement_text(value: &str) -> Option<String> {
             }
         }
     }
-    Some(text)
+    text
 }
 
 /// QDom reads a `#` reference only from ASCII digits that fit 32 bits.

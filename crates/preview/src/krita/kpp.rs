@@ -925,6 +925,7 @@ pub(super) mod tests {
             r#"<!ENTITY % d "<!ENTITY&#10;e &#39;v&#39;>"> %d;"#,
             r#"<!ENTITY % d "<!ENTITY e 'v'>"><!ENTITY % d "<!ENTITY f 'v'>"> %d;"#,
             r#"<!ENTITY % b "<!ENTITY e 'v'>"><!ENTITY % d "&#37;b;"> %d;"#,
+            r#"<!ENTITY % d "<!ENTITY e 'v'>"><!ENTITY % a "<?p"> %a; %d; <?p?> %d;"#,
         ] {
             assert!(
                 matches!(brush(subset), Err(KritaError::Malformed(_))),
@@ -938,6 +939,10 @@ pub(super) mod tests {
             r#"<!ENTITY % d "<!--&#37;b;-->"><!ENTITY % b "<!ENTITY e 'v'>"> %d;"#,
             r#"<!ENTITY % d "%b;"><!ENTITY % b "<!ENTITY e 'v'>"> %d;"#,
             r#"<!ENTITY % d "<!ENTITY &#37; c ''>"> %d; <!ENTITY % c "<!ENTITY e 'v'>"> %c;"#,
+            r#"<!ENTITY d "foo"><!ENTITY % d "<!ENTITY e 'v'>"> %d;"#,
+            r#"<!ENTITY % e "<!ENTITY e 'v'>"> %e;"#,
+            r#"<!ENTITY % d "<!ENTITY e 'v'>"><!ENTITY % a "<?p"> %a; %d; <?p?>"#,
+            r#"<!ENTITY % d "<!ENTITY e 'v'>"><!ENTITY % a "<?p"> %a; <?p?> %a; %d; <?p?>"#,
         ] {
             match brush(subset) {
                 Ok(BrushDefinition {
@@ -1260,6 +1265,10 @@ pub(super) mod tests {
             r#"<!ENTITY %d "v">"#,
             r#"<!ENTITY% d "v">"#,
             r#"<!ENTITY % d; "v">"#,
+            r#"<!ENTITY % "v">"#,
+            r#"<!ENTITY % 1d "v">"#,
+            r#"<!ENTITY % ; "v">"#,
+            "<!ENTITY % >",
             r#"<!ENTITY % a "<!ENTITY % b 'x'>">"#,
             r#"<!ENTITY e "20%">"#,
             "<!ENTITY e '%a'>",
@@ -1280,6 +1289,7 @@ pub(super) mod tests {
             r#"<!ENTITY % a "v"><!ENTITY b "%a;">"#,
             r#"<!ENTITY b "%unknown;">"#,
             r#"<!ENTITY % d "<!ENTITY e 'v'>"> %d;"#,
+            r#"<!ENTITY % a "<?p"> %a; <!ENTITY b "50%"> <?p?>"#,
             "<!ENTITY\n%\td \"v\">",
         ] {
             assert_eq!(read(subset).unwrap().name, "P", "{subset:?}");
