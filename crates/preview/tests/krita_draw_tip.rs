@@ -8,7 +8,7 @@ use brushkit_preview::{
     preview, Format, GrayscaleBitmap, PreviewOptions, SourceDimensions, Take, TipPreview,
     UnavailableReason, MAX_PREVIEW_BYTES,
 };
-use common::{gray_png, kpp_file, zip_with};
+use common::{gbr_file, gray_png, kpp_file, zip_with};
 use image::{DynamicImage, GrayImage, ImageFormat, Luma};
 
 fn preset_xml(brush: &str, rest: &str) -> String {
@@ -134,6 +134,47 @@ fn a_file_tip_is_found_embedded_or_in_the_bundle() {
         matches!(tip, TipPreview::Unavailable(UnavailableReason::MissingTip { id: missing }) if missing == id)
     );
     assert_eq!(source, None);
+}
+
+#[test]
+fn an_embedded_tip_is_found_by_the_md5_of_its_bytes() {
+    const GRAY: &str = "a0fcc78dda6dd7545fd6126f80eb0dc8";
+    const RGBA: &str = "d7087cffb2d2783468096b6ea0e01264";
+    let gray = gbr_file("gray", 2, 1, 1, &[0, 255]);
+    let rgba = gbr_file("rgba", 1, 1, 4, &[1, 2, 3, 4]);
+    let resource = |name: &str, md5: &str, bytes: &[u8]| {
+        let data = base64::engine::general_purpose::STANDARD.encode(bytes);
+        format!(
+            r#"<resource type="brushes" name="{name}" filename="{name}.gbr" md5sum="{md5}">{data}</resource>"#
+        )
+    };
+    for (case, link, declared, file_name, width) in [
+        ("control", GRAY, [GRAY, RGBA], "gray.gbr", 2),
+        ("swapped", GRAY, [RGBA, GRAY], "gray.gbr", 2),
+        ("md5 over name", RGBA, [GRAY, RGBA], "rgba.gbr", 1),
+        ("md5 over name, swapped", RGBA, [RGBA, GRAY], "rgba.gbr", 1),
+    ] {
+        let brush = format!(
+            r#"<Brush type="gbr_brush" filename="gray.gbr" md5sum="{link}" BrushVersion="2"/>"#
+        );
+        let resources = format!(
+            "<resources>{}{}</resources>",
+            resource("gray", declared[0], &gray),
+            resource("rgba", declared[1], &rgba)
+        );
+        let preset = parse_kpp(&kpp_file("5.0", &preset_xml(&brush, &resources))).unwrap();
+        let declared_md5s: Vec<_> = preset.resources.iter().map(|r| r.md5.as_deref()).collect();
+        assert_eq!(declared_md5s, declared.map(Some), "{case}");
+        assert_eq!(
+            preset.embedded_tip().map(|r| r.file_name.as_str()),
+            Some(file_name),
+            "{case}"
+        );
+        let (tip, source) = draw_tip(&preset, None, 64);
+        let tip = drawn(tip);
+        assert_eq!((tip.width, tip.height), (width, 1), "{case}");
+        assert_eq!(source, SourceDimensions::new(width, 1), "{case}");
+    }
 }
 
 #[test]

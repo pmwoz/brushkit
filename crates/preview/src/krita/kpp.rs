@@ -88,10 +88,12 @@ pub struct Resource {
 }
 
 impl KppPreset {
-    /// The embedded resource that holds this preset's file tip, found as
-    /// Krita finds a tip: by md5 first, then by file name, among the
-    /// `brushes` resources. `None` when the tip is not a file or the preset
-    /// does not embed it.
+    /// Finds the file tip among the preset's embedded `brushes`, by MD5
+    /// first and then by file name. A link with 32 hexadecimal digits
+    /// matches the MD5 of [`Resource::bytes`], as Krita computes it on import.
+    /// Other `md5sum` values match [`Resource::md5`] directly.
+    ///
+    /// Returns `None` if the tip is not a file or the preset does not embed it.
     pub fn embedded_tip(&self) -> Option<&Resource> {
         let (md5, file_name) = self.tip_link()?;
         md5.and_then(|md5| self.embedded_brush(|r| r.has_md5(md5)))
@@ -116,6 +118,9 @@ impl KppPreset {
 
 impl Resource {
     pub(super) fn has_md5(&self, md5: &str) -> bool {
+        if md5.len() == 32 && md5.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return format!("{:x}", md5::compute(&self.bytes)).eq_ignore_ascii_case(md5);
+        }
         self.md5
             .as_deref()
             .is_some_and(|m| m.eq_ignore_ascii_case(md5))
