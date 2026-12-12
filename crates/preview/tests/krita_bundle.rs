@@ -698,3 +698,42 @@ fn a_repeated_user_defined_attribute_keeps_its_last_value_as_qdom_reads_it() {
         );
     }
 }
+
+/// A manifest whose one entry lists `brushes/a`, the member
+/// [`bundle_with_xml`] adds, with `attributes` after its type and path.
+fn manifest_listing_a(attributes: &str) -> String {
+    format!(
+        r#"<m:manifest xmlns:m="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0"><m:file-entry m:media-type="brushes" m:full-path="brushes/a" {attributes}/></m:manifest>"#
+    )
+}
+
+/// Each expected result comes from Qt 5.15.7's `QDomDocument::setContent` on
+/// the same manifest, read from a file with namespace processing, as Krita 5
+/// reads it.
+#[test]
+fn a_repeated_file_entry_attribute_keeps_its_last_value_as_qdom_reads_it() {
+    let open = |attributes: &str| {
+        let manifest = manifest_listing_a(attributes);
+        let meta = b"<meta:meta><dc:title>xy</dc:title></meta:meta>";
+        Bundle::open(&bundle_with_xml(manifest.as_bytes(), meta)).map(|b| b.resources().to_vec())
+    };
+    for (attributes, md5) in [
+        (r#"m:md5sum="a" m:md5sum="b""#, "b"),
+        (r#"m:md5sum="a" x="1" x="2""#, "a"),
+    ] {
+        assert_eq!(
+            open(attributes).unwrap(),
+            [BundleResource {
+                resource_type: "brushes".into(),
+                path: "brushes/a".into(),
+                md5: md5.into(),
+                tags: Vec::new(),
+            }],
+            "{attributes}"
+        );
+    }
+    assert!(matches!(
+        open(r#"m:md5sum="a" x=1"#),
+        Err(KritaError::Malformed(_))
+    ));
+}
