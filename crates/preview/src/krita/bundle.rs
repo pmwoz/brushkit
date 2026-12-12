@@ -88,6 +88,11 @@ impl<'a> Bundle<'a> {
     /// Opens a bundle: the zip, `META-INF/manifest.xml` and `meta.xml`, which
     /// Krita requires. The zip opens with the guards of [`Zip::open`].
     ///
+    /// Both XML members are read as UTF-8, whatever encoding their XML
+    /// declaration names. Krita decodes each with the codec its declaration
+    /// names, so a member in another encoding may fail to open here or read
+    /// differently from Krita.
+    ///
     /// The resource list follows Krita's: a manifest entry without a
     /// `full-path`, `media-type` or `md5sum` is skipped, an entry whose member
     /// the zip lacks is dropped, and of two entries with one type and path
