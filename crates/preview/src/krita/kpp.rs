@@ -908,6 +908,47 @@ pub(super) mod tests {
         }
     }
 
+    /// Qt 5.15.7 reads `tvip.png` after each internal subset of the first
+    /// list, where a referenced parameter entity declares `e`, and `tip.png`
+    /// after the others.
+    #[test]
+    fn an_entity_a_referenced_parameter_entity_declares_fails_in_a_brush() {
+        let brush = |subset: &str| {
+            brush_both_ways(&format!(
+                r#"<!DOCTYPE x [{subset}]><Brush type="png_brush" filename="t&e;ip.png"/>"#
+            ))
+        };
+        for subset in [
+            r#"<!ENTITY % d "<!ENTITY e 'v'>"> %d;"#,
+            r#"<!ENTITY % d "&#60;!ENTITY &#101; 'v'>"> %d;"#,
+            r#"<!ENTITY % d "<!ENTITY f 'x'><!ENTITY e 'v'>"> %d;"#,
+            r#"<!ENTITY % d "<!ENTITY&#10;e &#39;v&#39;>"> %d;"#,
+            r#"<!ENTITY % d "<!ENTITY e 'v'>"><!ENTITY % d "<!ENTITY f 'v'>"> %d;"#,
+            r#"<!ENTITY % b "<!ENTITY e 'v'>"><!ENTITY % d "&#37;b;"> %d;"#,
+        ] {
+            assert!(
+                matches!(brush(subset), Err(KritaError::Malformed(_))),
+                "{subset}"
+            );
+        }
+        for subset in [
+            r#"<!ENTITY % d "<!ENTITY e 'v'>">"#,
+            r#"<!ENTITY % d "<!ENTITY f 'v'>"><!ENTITY % d "<!ENTITY e 'v'>"> %d;"#,
+            r#"<!ENTITY % d "<!ENTITY f '&#38;#60;!ENTITY e x>'>"> %d;"#,
+            r#"<!ENTITY % d "<!--&#37;b;-->"><!ENTITY % b "<!ENTITY e 'v'>"> %d;"#,
+            r#"<!ENTITY % d "%b;"><!ENTITY % b "<!ENTITY e 'v'>"> %d;"#,
+            r#"<!ENTITY % d "<!ENTITY &#37; c ''>"> %d; <!ENTITY % c "<!ENTITY e 'v'>"> %c;"#,
+        ] {
+            match brush(subset) {
+                Ok(BrushDefinition {
+                    tip: Tip::File { file_name, .. },
+                    ..
+                }) => assert_eq!(file_name, "tip.png", "{subset}"),
+                other => panic!("{subset}: {other:?}"),
+            }
+        }
+    }
+
     /// The zTXt text is Latin-1, so each byte past ASCII doubles in UTF-8.
     #[test]
     fn a_brush_over_the_limit_once_decoded_reads_as_no_brush() {
