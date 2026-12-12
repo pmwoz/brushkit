@@ -2,8 +2,8 @@
 //! chunks carry the preset.
 
 use super::brush::{
-    is_name, qt_entity, qt_input_after_prolog, qt_reads_after_root, read_brush, BrushDefinition,
-    Tip,
+    first_bad_reference, is_name, qt_entity, qt_input_after_prolog, qt_reads_after_root,
+    read_brush, BrushDefinition, Tip,
 };
 use super::xml::{self, Text};
 use super::{malformed, png_text, too_large, KritaError};
@@ -301,8 +301,13 @@ fn parse_preset(xml: &str, version: KppVersion) -> Result<Parts, KritaError> {
                 for attribute in e.attributes().with_checks(false) {
                     let attribute = attribute.map_err(|e| xml::error(WHAT, e))?;
                     check_name(attribute.key.as_ref())?;
-                    if attribute.value.contains(&b'<') {
+                    let value =
+                        std::str::from_utf8(&attribute.value).map_err(|e| xml::error(WHAT, e))?;
+                    if value.contains('<') {
                         return Err(malformed("preset XML attribute contains a literal '<'"));
+                    }
+                    if first_bad_reference(value).is_some() {
+                        return Err(malformed("preset XML attribute has a malformed reference"));
                     }
                 }
                 if open.is_some() {
@@ -1724,12 +1729,7 @@ pub(super) mod tests {
     /// below on an element the preset does not read, and reads the rest.
     #[test]
     fn a_malformed_attribute_on_a_skipped_element_fails_as_qdom_fails_it() {
-        let preset = |child: &str| {
-            parse_kpp(&kpp(
-                "5.0",
-                &format!(r#"<Preset name="P" paintopid="paintbrush">{child}</Preset>"#),
-            ))
-        };
+        let preset = |child: &str| read_itxt_preset("", child);
         for child in [
             "<x a/>",
             "<x a></x>",
@@ -1738,13 +1738,20 @@ pub(super) mod tests {
             "<x a=1/>",
             r#"<x a="x" a="y" b/>"#,
             r#"<param name="a"><x a b="1"/></param>"#,
+            r#"<x a="&amp"/>"#,
+            r#"<param name="a" type="string"><x a="&amp"></x></param>"#,
         ] {
             assert!(
                 matches!(preset(child), Err(KritaError::Malformed(_))),
                 "{child}"
             );
         }
-        for child in [r#"<x a="x" a="y"/>"#, r#"<x a = "1"/>"#] {
+        for child in [
+            r#"<x a="x" a="y"/>"#,
+            r#"<x a = "1"/>"#,
+            r#"<x a="&amp;"/>"#,
+            r#"<x a="&e;"/>"#,
+        ] {
             assert_eq!(preset(child).unwrap().name, "P", "{child}");
         }
     }

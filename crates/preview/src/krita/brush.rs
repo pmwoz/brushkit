@@ -592,7 +592,7 @@ pub(super) fn is_name(text: &str) -> bool {
     !text.is_empty() && name_len(text) == text.len()
 }
 
-fn first_bad_reference(text: &str) -> Option<usize> {
+pub(super) fn first_bad_reference(text: &str) -> Option<usize> {
     text.match_indices('&').map(|(i, _)| i).find(|&i| {
         !text[i + 1..].split_once(';').is_some_and(|(reference, _)| {
             match reference.starts_with('#') {
