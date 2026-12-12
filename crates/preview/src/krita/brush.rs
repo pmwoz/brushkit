@@ -167,8 +167,19 @@ enum SubsetEnd {
     Complete,
     InComment,
     InInstruction,
-    InEntity { start: Rc<str>, quote: Option<char> },
+    InDeclaration {
+        kind: Declaration,
+        start: Rc<str>,
+        quote: Option<char>,
+    },
     Failed,
+}
+
+#[derive(Clone, Copy)]
+enum Declaration {
+    Entity,
+    AttributeList,
+    Element,
 }
 
 enum InstructionError {
@@ -606,23 +617,26 @@ impl<'a> Scan<'a> {
                     None => SubsetEnd::Failed,
                 }
             } else {
-                let read = if self.eat("<!ATTLIST") {
-                    self.markup_declaration(true)
-                } else if self.eat("<!ENTITY") {
-                    let mut quote = None;
-                    if parameter_depth != 0 && self.entity_end(&mut quote).is_none() {
-                        return SubsetEnd::InEntity {
-                            start: self.rest.into(),
-                            quote,
-                        };
-                    }
-                    self.entity_declaration()
-                } else if self.eat("<!ELEMENT") || self.eat("<!NOTATION") {
-                    self.markup_declaration(false)
+                let kind = if self.eat("<!ENTITY") {
+                    Declaration::Entity
+                } else if self.eat("<!ATTLIST") {
+                    Declaration::AttributeList
+                } else if self.eat("<!ELEMENT") {
+                    Declaration::Element
+                } else if self.eat("<!NOTATION") && self.markup_declaration(false) {
+                    continue;
                 } else {
-                    false
+                    return SubsetEnd::Failed;
                 };
-                if !read {
+                let mut quote = None;
+                if parameter_depth != 0 && self.declaration_end(&mut quote).is_none() {
+                    return SubsetEnd::InDeclaration {
+                        kind,
+                        start: self.rest.into(),
+                        quote,
+                    };
+                }
+                if !self.declaration_body(kind) {
                     return SubsetEnd::Failed;
                 }
                 continue;
@@ -635,16 +649,18 @@ impl<'a> Scan<'a> {
                     }
                 }
                 SubsetEnd::InInstruction if self.until("?>").is_some() => {}
-                SubsetEnd::InEntity { start, quote } => match self.continue_entity(&start, quote) {
-                    SubsetEnd::Complete => {}
-                    end => return end,
-                },
+                SubsetEnd::InDeclaration { kind, start, quote } => {
+                    match self.continue_declaration(kind, &start, quote) {
+                        SubsetEnd::Complete => {}
+                        end => return end,
+                    }
+                }
                 _ => return end,
             }
         }
     }
 
-    fn entity_end(&self, quote: &mut Option<char>) -> Option<usize> {
+    fn declaration_end(&self, quote: &mut Option<char>) -> Option<usize> {
         for (i, c) in self.rest.char_indices() {
             match *quote {
                 Some(q) if c == q => *quote = None,
@@ -658,8 +674,13 @@ impl<'a> Scan<'a> {
 
     /// Qt inserts a space after a parameter replacement in the subset,
     /// even inside a quoted value.
-    fn continue_entity(&mut self, start: &str, mut quote: Option<char>) -> SubsetEnd {
-        let end = self.entity_end(&mut quote);
+    fn continue_declaration(
+        &mut self,
+        kind: Declaration,
+        start: &str,
+        mut quote: Option<char>,
+    ) -> SubsetEnd {
+        let end = self.declaration_end(&mut quote);
         let (tail, rest) = self.rest.split_at(end.unwrap_or(self.rest.len()));
         let bytes = start.len() + 1 + tail.len();
         if bytes > MAX_PRESET_XML_BYTES - self.declared.parameter_bytes {
@@ -669,7 +690,8 @@ impl<'a> Scan<'a> {
         let text = [start, " ", tail].concat();
         self.rest = rest;
         if end.is_none() {
-            return SubsetEnd::InEntity {
+            return SubsetEnd::InDeclaration {
+                kind,
                 start: text.into(),
                 quote,
             };
@@ -678,12 +700,76 @@ impl<'a> Scan<'a> {
             rest: &text,
             declared: mem::take(&mut self.declared),
         };
-        let read = s.entity_declaration();
+        let read = s.declaration_body(kind);
         self.declared = s.declared;
         if read {
             SubsetEnd::Complete
         } else {
             SubsetEnd::Failed
+        }
+    }
+
+    fn declaration_body(&mut self, kind: Declaration) -> bool {
+        if !matches!(kind, Declaration::Entity) {
+            self.declared.has_unchecked_dtd_markup = true;
+        }
+        match kind {
+            Declaration::Entity => self.entity_declaration(),
+            Declaration::AttributeList => self.attribute_list(),
+            Declaration::Element => self.element(),
+        }
+    }
+
+    /// An element type takes ANY, EMPTY or a content model in parentheses,
+    /// which this scan skips.
+    fn element(&mut self) -> bool {
+        if !(self.space() && self.name().is_some() && self.space()) {
+            return false;
+        }
+        match self.name() {
+            Some("ANY" | "EMPTY") => {
+                self.space();
+                self.eat(">")
+            }
+            Some(_) => false,
+            None => self.rest.starts_with('(') && self.markup_declaration(false),
+        }
+    }
+
+    /// Each attribute of an element has a name, a type and a default. This
+    /// scan skips an enumerated type with the rest of the declaration.
+    fn attribute_list(&mut self) -> bool {
+        if !(self.space() && self.name().is_some()) {
+            return false;
+        }
+        loop {
+            let spaced = self.space();
+            if self.eat(">") {
+                return true;
+            }
+            if !(spaced && self.name().is_some() && self.space()) {
+                return false;
+            }
+            let attribute_type = self.name();
+            let spaced = self.space();
+            if self.rest.starts_with('(') && matches!(attribute_type, None | Some("NOTATION")) {
+                return self.markup_declaration(true);
+            }
+            if attribute_type.is_none() || !spaced {
+                return false;
+            }
+            if self.eat("#REQUIRED") || self.eat("#IMPLIED") {
+                continue;
+            }
+            if self.eat("#FIXED") && !self.space() {
+                return false;
+            }
+            if !self
+                .quoted()
+                .is_some_and(|value| !value.contains('<') && first_bad_reference(value).is_none())
+            {
+                return false;
+            }
         }
     }
 
