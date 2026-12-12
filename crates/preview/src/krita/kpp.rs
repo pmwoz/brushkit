@@ -1614,6 +1614,8 @@ pub(super) mod tests {
             ("x&#4294967295;y", "x\u{d7bf}\u{fffd}y"),
             ("x&#x10FFFF;y", "x\u{10ffff}y"),
             ("x&#x110000;y", "x\u{fffd}\u{fffd}y"),
+            ("x&#x4010000;y", "x\u{10000}y"),
+            ("x&#xA18000;y", "x \u{fffd}y"),
             ("x&#x1F600;y", "x\u{1f600}y"),
             ("x&#xD83D;&#xDE00;y", "x\u{1f600}y"),
             ("x&#xD83D;<!--a--> <!--b-->&#xDE00;y", "x\u{1f600}y"),

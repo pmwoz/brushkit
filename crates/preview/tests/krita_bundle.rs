@@ -851,9 +851,7 @@ fn an_undeclared_entity_reads_as_empty_text_as_qdom_reads_it() {
 
 /// Each expected result comes from Qt 5.15.7's `QDomDocument::setContent` on
 /// the same member text, read from a file with namespace processing for the
-/// manifest and without it for meta, as Krita 5 reads them. QDom reads a
-/// character reference as UTF-16 code units, and a lone one reads as U+FFFD
-/// here.
+/// manifest and without it for meta, as Krita 5 reads them.
 #[test]
 fn character_references_read_as_qdom_utf16_units_in_every_field() {
     let read = |field: &str, text: &str| -> Result<String, KritaError> {
