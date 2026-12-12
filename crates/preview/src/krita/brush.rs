@@ -469,20 +469,8 @@ impl<'a> Scan<'a> {
         if !self.space() || self.name().is_none() {
             return false;
         }
-        if self.space() {
-            let id = if self.eat("SYSTEM") {
-                self.space() && self.quoted().is_some()
-            } else if self.eat("PUBLIC") {
-                self.space()
-                    && self
-                        .quoted()
-                        .is_some_and(|public| !public.contains(['"', '\'']))
-                    && self.space()
-                    && self.quoted().is_some()
-            } else {
-                true
-            };
-            if !id {
+        if self.space() && !self.rest.starts_with(['[', '>']) {
+            if !self.external_id() {
                 return false;
             }
             self.space();
@@ -494,6 +482,21 @@ impl<'a> Scan<'a> {
             self.space();
         }
         self.eat(">")
+    }
+
+    fn external_id(&mut self) -> bool {
+        if self.eat("PUBLIC") {
+            if !self.space()
+                || !self
+                    .quoted()
+                    .is_some_and(|public| !public.contains(['"', '\'']))
+            {
+                return false;
+            }
+        } else if !self.eat("SYSTEM") {
+            return false;
+        }
+        self.space() && self.quoted().is_some()
     }
 
     /// Qt 5.15.7 checks its DTD limit when markup starts. It accepts a
@@ -577,9 +580,21 @@ impl<'a> Scan<'a> {
                 return false;
             };
             Some(value)
-        } else {
+        } else if self.external_id() {
             None
+        } else {
+            return false;
         };
+        let spaced = self.space();
+        if value.is_none() && !parameter && spaced && self.eat("NDATA") {
+            if !(self.space() && self.name().is_some()) {
+                return false;
+            }
+            self.space();
+        }
+        if !self.eat(">") {
+            return false;
+        }
 
         // Qt keeps the first declaration across general and parameter entities.
         let entry = self.declared.names.entry(name.into());
@@ -599,7 +614,7 @@ impl<'a> Scan<'a> {
         if parameter && value.is_some() && matches!(entity, Entity::ExternalParameter) {
             *entity = Entity::UnsupportedParameter;
         }
-        self.markup_declaration(false)
+        true
     }
 
     /// Qt can open a comment or instruction in a replacement and close it

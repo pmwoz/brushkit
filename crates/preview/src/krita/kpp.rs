@@ -1426,6 +1426,14 @@ pub(super) mod tests {
             r#"<!ENTITY % a "<!-- -->"> %a; <!ENTITY % b ""><!ENTITY % c "&#37;a;">%a;"#,
             "<!ATTLIST Preset x %d; #IMPLIED>",
             "<!ELEMENT Preset (%a;)>",
+            r#"<!ENTITY e "v" junk>"#,
+            r#"<!ENTITY f "v" NDATA n>"#,
+            r#"<!ENTITY e SYSTEM"x">"#,
+            r#"<!ENTITY f SYSTEM "x" junk>"#,
+            r#"<!ENTITY f SYSTEM "x"NDATA f>"#,
+            r#"<!ENTITY f SYSTEM "x" NDATA 7>"#,
+            r#"<!ENTITY f PUBLIC "p">"#,
+            r#"<!ENTITY % a SYSTEM "none" NDATA n>"#,
         ] {
             assert!(
                 matches!(read(subset), Err(KritaError::Malformed(_))),
@@ -1456,6 +1464,11 @@ pub(super) mod tests {
             r#"<!ENTITY % d "<!ENTITY e 'v'>"> %d;"#,
             r#"<!ENTITY % a "<?p"> %a; <!ENTITY b "50%"> <?p?>"#,
             "<!ENTITY\n%\td \"v\">",
+            r#"<!ENTITY e "v">"#,
+            r#"<!ENTITY f "v"  >"#,
+            "<!ENTITY f SYSTEM\n \t\"a%20b\">",
+            r#"<!ENTITY f SYSTEM "x" NDATA f >"#,
+            r#"<!ENTITY f PUBLIC "p" "s" NDATA n>"#,
         ] {
             assert_eq!(read(subset).unwrap().name, "P", "{subset:?}");
         }
