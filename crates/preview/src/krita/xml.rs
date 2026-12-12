@@ -3,6 +3,7 @@
 //! depth costs no stack. quick-xml expands no DTD: a document type is skipped,
 //! and a reference to an entity it would declare fails.
 
+use super::brush::{char_reference, qt_utf16};
 use super::{malformed, KritaError};
 use quick_xml::escape::resolve_predefined_entity;
 use quick_xml::events::attributes::Attributes;
@@ -42,16 +43,15 @@ pub(super) fn attributes(
     Ok(values)
 }
 
-/// The text a reference stands for: a character reference or one of the five
-/// predefined entities.
-pub(super) fn reference(reference: &BytesRef, what: &str) -> Result<String, KritaError> {
-    if let Some(c) = reference.resolve_char_ref().map_err(|e| error(what, e))? {
-        return Ok(c.into());
+pub(super) fn reference(reference: &BytesRef, what: &str) -> Result<u32, KritaError> {
+    let name = reference.decode().map_err(|e| error(what, e))?;
+    match name.starts_with('#') {
+        true => char_reference(&name),
+        false => resolve_predefined_entity(&name)
+            .and_then(|text| text.chars().next())
+            .map(u32::from),
     }
-    let entity = reference.decode().map_err(|e| error(what, e))?;
-    resolve_predefined_entity(&entity)
-        .map(str::to_string)
-        .ok_or_else(|| malformed(format!("{what}: unknown entity &{entity};")))
+    .ok_or_else(|| malformed(format!("{what}: unknown reference &{name};")))
 }
 
 /// The text of an element as Qt's `QDomElement::text` returns it: its text
@@ -59,24 +59,27 @@ pub(super) fn reference(reference: &BytesRef, what: &str) -> Result<String, Krit
 /// node of only whitespace when it parses, so this does too. Qt's whitespace
 /// is `QChar::isSpace`, the same set as `char::is_whitespace`, so U+00A0 and
 /// the other Unicode spaces count.
+///
+/// QDom joins UTF-16 nodes, so surrogate references separated by a comment
+/// can still form one character.
 #[derive(Default)]
 pub(super) struct Text {
-    out: String,
-    node: String,
+    units: Vec<u16>,
+    node_start: usize,
 }
 
 impl Text {
-    /// Takes the next event inside the element.
     pub(super) fn push(&mut self, event: &Event, what: &str) -> Result<(), KritaError> {
         match event {
             Event::Text(text) => self
-                .node
-                .push_str(&text.decode().map_err(|e| error(what, e))?),
-            Event::GeneralRef(r) => self.node.push_str(&reference(r, what)?),
+                .units
+                .extend(text.decode().map_err(|e| error(what, e))?.encode_utf16()),
+            Event::GeneralRef(r) => self.units.extend(qt_utf16(reference(r, what)?)),
             Event::CData(data) => {
                 self.end_node();
-                self.out
-                    .push_str(&data.decode().map_err(|e| error(what, e))?);
+                self.units
+                    .extend(data.decode().map_err(|e| error(what, e))?.encode_utf16());
+                self.node_start = self.units.len();
             }
             _ => self.end_node(),
         }
@@ -85,14 +88,15 @@ impl Text {
 
     pub(super) fn finish(mut self) -> String {
         self.end_node();
-        self.out
+        String::from_utf16_lossy(&self.units)
     }
 
     pub(super) fn end_node(&mut self) {
-        if !self.node.chars().all(char::is_whitespace) {
-            self.out.push_str(&self.node);
+        let node = &self.units[self.node_start..];
+        if char::decode_utf16(node.iter().copied()).all(|c| c.is_ok_and(char::is_whitespace)) {
+            self.units.truncate(self.node_start);
         }
-        self.node.clear();
+        self.node_start = self.units.len();
     }
 }
 
