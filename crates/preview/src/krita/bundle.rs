@@ -10,7 +10,7 @@ use super::{malformed, too_large, KritaError};
 use crate::procreate::{Zip, ZipReadError, MAX_ENTRY_BYTES};
 use quick_xml::escape::resolve_predefined_entity;
 use quick_xml::events::Event;
-use quick_xml::name::{Namespace, ResolveResult};
+use quick_xml::name::{Namespace, PrefixDeclaration, ResolveResult};
 use quick_xml::reader::NsReader;
 use quick_xml::Reader;
 use std::char::REPLACEMENT_CHARACTER;
@@ -416,7 +416,7 @@ fn parse_manifest(member: &str) -> Result<Vec<BundleResource>, KritaError> {
     let mut entries: Vec<BundleResource> = Vec::new();
     let mut index = HashMap::new();
     let mut depth = 0usize;
-    let mut root = false;
+    let mut root = None;
     // The entry being read, whether its first `tags` was seen, whether that
     // `tags` is open, and the text of the `tag` being read.
     let mut entry: Option<BundleResource> = None;
@@ -433,7 +433,7 @@ fn parse_manifest(member: &str) -> Result<Vec<BundleResource>, KritaError> {
             && matches!(&event, Event::Start(e) | Event::Empty(e) if e.local_name().as_ref() == b"file-entry");
         check_markup(
             &event,
-            !root,
+            root.is_none(),
             MANIFEST,
             is_entry || matches!(entities, Entities::Utf8(_)),
         )?;
@@ -441,18 +441,22 @@ fn parse_manifest(member: &str) -> Result<Vec<BundleResource>, KritaError> {
         match &event {
             Event::Start(e) | Event::Empty(e) => {
                 let local = e.local_name();
-                match depth {
-                    0 if local.as_ref() == b"manifest" && in_manifest => root = true,
-                    0 => return Err(malformed(format!("{MANIFEST} root is not a manifest"))),
-                    1 if is_entry => {
-                        entry = file_entry(&reader, e, &entities)?;
+                match (depth, &root) {
+                    (0, _) if local.as_ref() == b"manifest" && in_manifest => {
+                        // Keep the bindings inherited by each file-entry. NsReader
+                        // applies an element's declarations to its entire start tag.
+                        root = Some(reader.clone());
+                    }
+                    (0, _) => return Err(malformed(format!("{MANIFEST} root is not a manifest"))),
+                    (1, Some(parent)) if is_entry => {
+                        entry = file_entry(parent, e, &entities)?;
                         tags_seen = false;
                     }
-                    2 if entry.is_some() && local.as_ref() == b"tags" && !tags_seen => {
+                    (2, _) if entry.is_some() && local.as_ref() == b"tags" && !tags_seen => {
                         tags_seen = true;
                         in_tags = matches!(event, Event::Start(_));
                     }
-                    3 if in_tags && local.as_ref() == b"tag" && tag.is_none() => {
+                    (3, _) if in_tags && local.as_ref() == b"tag" && tag.is_none() => {
                         tag = Some(Text::default());
                     }
                     _ => {}
@@ -486,12 +490,12 @@ fn parse_manifest(member: &str) -> Result<Vec<BundleResource>, KritaError> {
                 }
             }
         }
-        if depth == 0 && root {
+        if depth == 0 && root.is_some() {
             after_root(member, text, reader.buffer_position(), MANIFEST)?;
             break;
         }
     }
-    if depth > 0 || !root {
+    if depth > 0 || root.is_none() {
         return Err(malformed(format!("{MANIFEST} is not a complete document")));
     }
     Ok(entries)
@@ -499,18 +503,29 @@ fn parse_manifest(member: &str) -> Result<Vec<BundleResource>, KritaError> {
 
 /// The entry a `file-entry` element declares, `None` for the bundle's root
 /// entry and for one that lacks a path, type or md5. Qt keeps the last value
-/// of a repeated attribute.
+/// of a repeated attribute in the same namespace. A declaration on the
+/// entry affects only attributes that follow it.
 fn file_entry(
-    reader: &NsReader<&[u8]>,
+    parent: &NsReader<&[u8]>,
     element: &quick_xml::events::BytesStart,
     entities: &Entities,
 ) -> Result<Option<BundleResource>, KritaError> {
     let (mut path, mut resource_type, mut md5) = (None, None, None);
+    let mut bindings = HashMap::new();
     for attribute in element.attributes().with_checks(false) {
         let attribute = attribute.map_err(|e| xml::error(MANIFEST, e))?;
         let value = std::str::from_utf8(&attribute.value).map_err(|e| xml::error(MANIFEST, e))?;
-        let (namespace, local) = reader.resolve_attribute(attribute.key);
-        if !matches!(namespace, ResolveResult::Bound(Namespace(ns)) if ns == MANIFEST_NS) {
+        if let Some(PrefixDeclaration::Named(prefix)) = attribute.key.as_namespace_binding() {
+            bindings.insert(prefix, attribute.value.as_ref() == MANIFEST_NS);
+            continue;
+        }
+        let (local, Some(prefix)) = attribute.key.decompose() else {
+            continue;
+        };
+        let in_manifest = bindings.get(prefix.as_ref()).copied().unwrap_or_else(|| {
+            matches!(parent.resolve_attribute(attribute.key).0, ResolveResult::Bound(Namespace(ns)) if ns == MANIFEST_NS)
+        });
+        if !in_manifest {
             continue;
         }
         let slot = match local.as_ref() {

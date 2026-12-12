@@ -705,6 +705,31 @@ fn manifest_listing_a(attributes: &str) -> String {
     )
 }
 
+/// QDomDocument resolves each attribute with the bindings in effect when
+/// it reads it, even when a later declaration changes the same prefix.
+#[test]
+fn a_file_entry_resolves_attributes_in_order() {
+    let ns = "urn:oasis:names:tc:opendocument:xmlns:manifest:1.0";
+    let late = format!(r#"n:md5sum="a" xmlns:n="{ns}""#);
+    let early = format!(r#"xmlns:n="{ns}" n:md5sum="b""#);
+    for (inherited, attributes, md5) in [
+        (ns, r#"n:md5sum="a" xmlns:n="x""#, Some("a")),
+        (ns, r#"n:md5sum="a" xmlns:n="x" n:md5sum="b""#, Some("a")),
+        (ns, r#"n:md5sum="a" n:md5sum="b""#, Some("b")),
+        (ns, r#"xmlns:n="x" n:md5sum="b""#, None),
+        ("x", &late, None),
+        ("x", &early, Some("b")),
+    ] {
+        let manifest = format!(
+            r#"<m:manifest xmlns:m="{ns}" xmlns:n="{inherited}"><m:file-entry m:media-type="brushes" m:full-path="brushes/a" {attributes}/></m:manifest>"#
+        );
+        let bytes = bundle_with_xml(manifest.as_bytes(), META.as_bytes());
+        let bundle = Bundle::open(&bytes).unwrap();
+        let checksums = bundle.resources().iter().map(|r| r.md5.as_str());
+        assert!(checksums.eq(md5), "{attributes}");
+    }
+}
+
 /// Each expected result comes from Qt 5.15.7's `QDomDocument::setContent` on
 /// the same manifest, read from a file with namespace processing, as Krita 5
 /// reads it.
