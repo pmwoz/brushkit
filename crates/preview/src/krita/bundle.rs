@@ -431,13 +431,14 @@ fn parse_manifest(member: &str) -> Result<Vec<BundleResource>, KritaError> {
 }
 
 /// The entry a `file-entry` element declares, `None` for the bundle's root
-/// entry and for one that lacks a path, type or md5.
+/// entry and for one that lacks a path, type or md5. Qt keeps the last value
+/// of a repeated attribute.
 fn file_entry(
     reader: &NsReader<&[u8]>,
     element: &quick_xml::events::BytesStart,
 ) -> Result<Option<BundleResource>, KritaError> {
     let (mut path, mut resource_type, mut md5) = (None, None, None);
-    for attribute in element.attributes() {
+    for attribute in element.attributes().with_checks(false) {
         let attribute = attribute.map_err(|e| xml::error(MANIFEST, e))?;
         let (namespace, local) = reader.resolve_attribute(attribute.key);
         if !matches!(namespace, ResolveResult::Bound(Namespace(ns)) if ns == MANIFEST_NS) {
