@@ -360,6 +360,7 @@ fn parse_preset(xml: &str, version: KppVersion) -> Result<Parts, KritaError> {
                 }
             }
             Event::Decl(_) => return Err(malformed("preset XML declaration inside the root")),
+            Event::DocType(_) => return Err(malformed("preset XML document type inside the root")),
             Event::Eof => break,
             _ => {}
         }
@@ -513,6 +514,17 @@ pub(super) mod tests {
             (b"tEXt", &version_chunk),
             (b"zTXt", &preset_chunk),
         ])
+    }
+
+    fn read_itxt_preset(prolog: &str, inside: &str) -> Result<KppPreset, KritaError> {
+        let text = format!(r#"{prolog}<Preset name="P" paintopid="paintbrush">{inside}</Preset>"#);
+        let chunk = [b"preset\0\x01\0\0\0".as_slice(), &zlib(text.as_bytes())].concat();
+        parse_kpp(&png(&[
+            (b"IHDR", &[0, 0, 0, 1, 0, 0, 0, 1, 8, 0, 0, 0, 0]),
+            (b"tEXt", b"version\x005.0"),
+            (b"iTXt", &chunk),
+            (b"IDAT", &zlib(&[0, 0])),
+        ]))
     }
 
     pub(in crate::krita) const LINKED: &str = r#"<Preset name="Ring_Tip" paintopid="paintbrush">
@@ -1765,6 +1777,21 @@ pub(super) mod tests {
         ] {
             assert_eq!(parse_kpp(&kpp("5.0", &text)).unwrap().name, "P", "{text}");
         }
+    }
+
+    #[test]
+    fn a_document_type_inside_the_root_fails_as_qdom_fails_it() {
+        for inside in [
+            "<!DOCTYPE x>",
+            r#"<param name="a" type="string">x<!DOCTYPE x>y</param>"#,
+        ] {
+            assert!(
+                matches!(read_itxt_preset("", inside), Err(KritaError::Malformed(_))),
+                "{inside}"
+            );
+        }
+        let prolog = read_itxt_preset("<!DOCTYPE Preset>", "").unwrap();
+        assert_eq!(prolog.name, "P");
     }
 
     #[test]
