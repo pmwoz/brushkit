@@ -1208,6 +1208,43 @@ pub(super) mod tests {
         }
     }
 
+    /// Qt 5.15.7's `QDomDocument::setContent` fails the preset after each
+    /// internal subset of the first list and reads it after the others, once
+    /// `QImageReader::text` returns them.
+    #[test]
+    fn a_percent_sign_in_the_internal_subset_fails_where_qdom_fails_it() {
+        let read = |subset: &str| read_itxt_preset(&format!("<!DOCTYPE Preset [{subset}]>"), "");
+        for subset in [
+            r#"<!ENTITY %n; "v">"#,
+            r#"<!ENTITY %d "v">"#,
+            r#"<!ENTITY% d "v">"#,
+            r#"<!ENTITY % d; "v">"#,
+            r#"<!ENTITY % a "<!ENTITY % b 'x'>">"#,
+            r#"<!ENTITY e "20%">"#,
+            "<!ENTITY e '%a'>",
+            "<!ATTLIST Preset x %d; #IMPLIED>",
+            "<!ELEMENT Preset (%a;)>",
+        ] {
+            assert!(
+                matches!(read(subset), Err(KritaError::Malformed(_))),
+                "{subset:?}"
+            );
+        }
+        for subset in [
+            "<!-- % --><?pi 50%?>",
+            r#"<!ATTLIST Preset x CDATA "50%">"#,
+            r#"<!ENTITY e SYSTEM "a%20b">"#,
+            r#"<!ENTITY e PUBLIC "p%" "s%">"#,
+            r#"<!ENTITY % a "&#37;">"#,
+            r#"<!ENTITY % a "v"><!ENTITY b "%a;">"#,
+            r#"<!ENTITY b "%unknown;">"#,
+            r#"<!ENTITY % d "<!ENTITY e 'v'>"> %d;"#,
+            "<!ENTITY\n%\td \"v\">",
+        ] {
+            assert_eq!(read(subset).unwrap().name, "P", "{subset:?}");
+        }
+    }
+
     /// Qt 5.15.7's `QDomDocument::setContent` fails each text of the first
     /// list after either root and reads the others, once `QImageReader::text`
     /// returns them.
