@@ -399,6 +399,13 @@ fn check_markup(event: &Event, before_root: bool, what: &str) -> Result<(), Krit
                         "{what} attribute contains a literal '<'"
                     )));
                 }
+                let value =
+                    std::str::from_utf8(&attribute.value).map_err(|e| xml::error(what, e))?;
+                if first_bad_reference(value).is_some() {
+                    return Err(malformed(format!(
+                        "{what} attribute has a malformed reference"
+                    )));
+                }
             }
         }
         Event::PI(pi) => {
@@ -510,9 +517,6 @@ fn file_entry(
     for attribute in element.attributes().with_checks(false) {
         let attribute = attribute.map_err(|e| xml::error(MANIFEST, e))?;
         let value = std::str::from_utf8(&attribute.value).map_err(|e| xml::error(MANIFEST, e))?;
-        if first_bad_reference(value).is_some() {
-            return Err(malformed("file-entry attribute has a malformed reference"));
-        }
         let (namespace, local) = reader.resolve_attribute(attribute.key);
         if !matches!(namespace, ResolveResult::Bound(Namespace(ns)) if ns == MANIFEST_NS) {
             continue;
