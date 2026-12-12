@@ -1232,6 +1232,45 @@ pub(super) mod tests {
         }
     }
 
+    #[test]
+    fn preset_xml_names_follow_qt_5_15_7() {
+        let root = r#"<Preset name="P" paintopid="paintbrush""#;
+        for (name, valid) in [
+            ("\u{870}", false),
+            ("x\u{1c89}", false),
+            ("\u{a7cb}", false),
+            ("x\u{897}", false),
+            ("\u{301}", false),
+            ("\u{10400}", false),
+            ("\u{8a0}", true),
+            ("x\u{301}", true),
+            ("\u{2160}", true),
+            ("x²", true),
+        ] {
+            for text in [
+                format!("<?{name}?>{root}/>"),
+                format!("{root}/><?{name}?>"),
+                format!("{root}><?{name} data?></Preset>"),
+                format!(r#"<{name} name="P" paintopid="paintbrush"/>"#),
+                format!("{root}><{name}/></Preset>"),
+                format!(r#"{root} {name}="1"/>"#),
+                format!(r#"{root}><param name="a"><x {name}="1"/></param></Preset>"#),
+            ] {
+                let chunk = [b"preset\0\x01\0\0\0".as_slice(), &zlib(text.as_bytes())].concat();
+                let result = parse_kpp(&png(&[
+                    (b"IHDR", &[0, 0, 0, 1, 0, 0, 0, 1, 8, 0, 0, 0, 0]),
+                    (b"tEXt", b"version\x005.0"),
+                    (b"iTXt", &chunk),
+                ]));
+                if valid {
+                    assert_eq!(result.unwrap().name, "P", "{text:?}");
+                } else {
+                    assert!(matches!(result, Err(KritaError::Malformed(_))), "{text:?}");
+                }
+            }
+        }
+    }
+
     /// Each value read is what Qt 5.15.7's `QDomDocument::setContent` reads
     /// from the same preset once `QImageReader::text` returns it, or its
     /// failure.
