@@ -283,15 +283,13 @@ fn read_text(zip: &mut Zip, path: &str, limit: usize) -> Result<String, KritaErr
 
 enum Entities {
     Utf8(Declared),
-    PredefinedOnly,
+    OtherEncoding,
 }
 
 impl Entities {
-    /// A member that declares another encoding is not checked before or after its
-    /// root, because brushkit does not decode it as Qt does (#377).
     fn before_root(member: &str, text: &str, what: &str) -> Result<Self, KritaError> {
         if declares_other_encoding(member.as_bytes()) {
-            return Ok(Self::PredefinedOnly);
+            return Ok(Self::OtherEncoding);
         }
         qt_input_after_prolog(text)
             .map(|(_, declared)| Self::Utf8(declared))
@@ -301,7 +299,7 @@ impl Entities {
     fn resolve(&self, name: &str) -> Option<&'static str> {
         match self {
             Self::Utf8(declared) => qt_entity(name, declared),
-            Self::PredefinedOnly => resolve_predefined_entity(name),
+            Self::OtherEncoding => resolve_predefined_entity(name),
         }
     }
 
@@ -311,20 +309,17 @@ impl Entities {
         text: Option<&mut Text>,
         what: &str,
     ) -> Result<(), KritaError> {
-        match (event, text) {
-            // QDom ends the text node even when the reference contributes no text.
-            (Event::GeneralRef(r), text)
-                if r.decode().is_ok_and(|name| self.resolve(&name) == Some("")) =>
-            {
-                if let Some(text) = text {
-                    text.end_node();
-                }
+        // QDom ends the text node even when the reference contributes no text.
+        if matches!(event, Event::GeneralRef(r)
+            if r.decode().is_ok_and(|name| self.resolve(&name) == Some("")))
+        {
+            if let Some(text) = text {
+                text.end_node();
             }
-            (_, Some(text)) => text.push(event, what)?,
-            (Event::GeneralRef(r), None) => {
-                xml::reference(r, what)?;
-            }
-            _ => {}
+        } else if let Some(text) = text {
+            text.push(event, what)?;
+        } else if let Event::GeneralRef(r) = event {
+            xml::reference(r, what)?;
         }
         Ok(())
     }
