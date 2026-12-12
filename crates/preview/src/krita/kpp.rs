@@ -1714,6 +1714,36 @@ pub(super) mod tests {
         }
     }
 
+    /// Qt 5.15.7's `QDomDocument::setContent` fails a processing instruction
+    /// whose target is `xml` in any case inside the root, and reads the rest.
+    #[test]
+    fn an_xml_target_inside_the_root_fails_as_qdom_fails_it() {
+        let root = r#"<Preset name="P" paintopid="paintbrush">"#;
+        for inside in [
+            r#"<?xml version="1.0"?>"#,
+            "<?xml?>",
+            "<?XML x?>",
+            "<?xMl x?>",
+            "<?XML?foo?>",
+            r#"<param name="a">ok<?Xml data?></param>"#,
+        ] {
+            assert!(
+                matches!(
+                    parse_kpp(&kpp("5.0", &format!("{root}{inside}</Preset>"))),
+                    Err(KritaError::Malformed(_))
+                ),
+                "{inside}"
+            );
+        }
+        for text in [
+            format!("{root}<?pi data?></Preset>"),
+            format!("{root}<?xml-stylesheet x?></Preset>"),
+            format!(r#"<?xml version="1.0"?>{root}</Preset>"#),
+        ] {
+            assert_eq!(parse_kpp(&kpp("5.0", &text)).unwrap().name, "P", "{text}");
+        }
+    }
+
     #[test]
     fn rejects_bad_presets() {
         let preset = |xml: &str| parse_kpp(&kpp("5.0", xml));
