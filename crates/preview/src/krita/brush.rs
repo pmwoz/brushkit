@@ -301,7 +301,7 @@ impl<'a> Scan<'a> {
     }
 
     /// A checked value with its references read as QDom reads them. An
-    /// unknown entity is empty text. A lone surrogate becomes U+FFFD here.
+    /// unknown entity is empty text.
     fn expanded(&self, value: &str) -> Result<String, KritaError> {
         let mut parts = value.split('&');
         let mut units: Vec<u16> = parts.next().unwrap_or_default().encode_utf16().collect();
