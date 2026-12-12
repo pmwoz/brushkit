@@ -737,3 +737,44 @@ fn a_repeated_file_entry_attribute_keeps_its_last_value_as_qdom_reads_it() {
         Err(KritaError::Malformed(_))
     ));
 }
+
+/// Each expected result comes from Qt 5.15.7's `QDomDocument::setContent` on
+/// the same member text, read from a file with namespace processing for the
+/// manifest and without it for meta, as Krita 5 reads them.
+#[test]
+fn content_before_a_manifest_or_meta_root_fails_as_qdom_fails_it() {
+    let manifest = manifest_listing_a(r#"m:md5sum="a""#);
+    let meta = "<meta:meta><dc:title>xy</dc:title></meta:meta>";
+    let open = |manifest: &str, meta: &str| {
+        Bundle::open(&bundle_with_xml(manifest.as_bytes(), meta.as_bytes()))
+            .map(|b| b.meta().elements["dc:title"].clone())
+    };
+    let prefixed = |prefix: &str| {
+        [
+            (format!("{prefix}{manifest}"), meta.to_string()),
+            (manifest.clone(), format!("{prefix}{meta}")),
+        ]
+    };
+    for prefix in [
+        "<![CDATA[x]]>",
+        "&amp;",
+        "\u{c}",
+        "<!-- c --><?xml version=\"1.0\"?>",
+    ] {
+        for (manifest, meta) in prefixed(prefix) {
+            assert!(
+                matches!(open(&manifest, &meta), Err(KritaError::Malformed(_))),
+                "{manifest:?} {meta:?}"
+            );
+        }
+    }
+    for prefix in [" \r\n\t", "<!-- c -->", "<?xml version=\"1.0\"?>"] {
+        for (manifest, meta) in prefixed(prefix) {
+            assert_eq!(
+                open(&manifest, &meta).unwrap(),
+                "xy",
+                "{manifest:?} {meta:?}"
+            );
+        }
+    }
+}
