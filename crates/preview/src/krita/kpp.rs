@@ -1660,6 +1660,37 @@ pub(super) mod tests {
         assert!(matches!(version_x, Err(KritaError::Unsupported(_))));
     }
 
+    /// Qt 5.15.7's `QDomDocument::setContent` reads name `b` from each
+    /// repeated attribute below.
+    #[test]
+    fn a_repeated_attribute_keeps_its_last_value_as_qdom_reads_it() {
+        let root = parse_kpp(&kpp(
+            "5.0",
+            r#"<Preset name="a" name="b" paintopid="paintbrush"/>"#,
+        ))
+        .unwrap();
+        assert_eq!(root.name, "b");
+
+        let preset = parse_kpp(&kpp(
+            "5.0",
+            r#"<Preset name="a" name="b" paintopid="paintbrush"><param name="a" name="b">value</param><resources><resource name="a" name="b">AAEC</resource></resources></Preset>"#,
+        ))
+        .unwrap();
+        assert_eq!(preset.name, "b");
+        assert_eq!(
+            preset.params.into_iter().collect::<Vec<_>>(),
+            [("b".to_string(), ParamValue::Text("value".into()))]
+        );
+        assert_eq!(
+            preset
+                .resources
+                .iter()
+                .map(|r| r.name.as_str())
+                .collect::<Vec<_>>(),
+            ["b"]
+        );
+    }
+
     #[test]
     fn rejects_bad_presets() {
         let preset = |xml: &str| parse_kpp(&kpp("5.0", xml));
