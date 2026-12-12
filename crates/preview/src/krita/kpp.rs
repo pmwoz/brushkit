@@ -1879,6 +1879,30 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn a_valid_compressed_text_whose_tail_runs_past_the_shared_inflate_limit_fails() {
+        // Qt 5.15.7 with libpng 1.6.51 returned 2.2 over the earlier 5.0
+        // even with 33,554,433 bytes after the NUL in the zTXt.
+        let read = |tail: usize| {
+            let mut text = vec![b'x'; 4 + tail];
+            text[..4].copy_from_slice(b"2.2\0");
+            let version = [b"version\0\0".as_slice(), &zlib(&text)].concat();
+            parse_kpp(&png(&[
+                (b"IHDR", &[0, 0, 0, 1, 0, 0, 0, 1, 8, 0, 0, 0, 0]),
+                (b"tEXt", b"version\x005.0"),
+                (b"zTXt", &version),
+                (
+                    b"tEXt",
+                    b"preset\0<Preset name=\"P\" paintopid=\"paintbrush\"/>",
+                ),
+                (b"IDAT", &zlib(&[0, 0])),
+            ]))
+        };
+        assert_eq!(read(20).unwrap().version, KppVersion::V2_2);
+        let past = read(MAX_PRESET_XML_BYTES + 1);
+        assert!(matches!(past, Err(KritaError::TooLarge { .. })), "{past:?}");
+    }
+
+    #[test]
     fn version_and_preset_are_found_by_the_keys_qt_derives_from_keywords() {
         let text = |key: &str, value: &str| [key.as_bytes(), b"\0", value.as_bytes()].concat();
         let preset = |key: &str, name: &str| {
