@@ -1,11 +1,12 @@
 //! Krita resource bundles, `.bundle`: a zip with a manifest of its resources.
 
 use super::brush::{
-    first_bad_reference, is_name, qt_entity, qt_input_after_prolog, qt_reads_after_root, Declared,
+    char_reference, first_bad_reference, is_name, qt_entity, qt_input_after_prolog,
+    qt_reads_after_root, qt_utf16, Declared,
 };
 use super::kpp::{self, KppPreset, Resource};
 use super::mypaint::{self, MyPaintPreset};
-use super::xml::{self, attributes, Text};
+use super::xml::{self, Text};
 use super::{malformed, too_large, KritaError};
 use crate::procreate::{Zip, ZipReadError, MAX_ENTRY_BYTES};
 use quick_xml::escape::resolve_predefined_entity;
@@ -303,6 +304,27 @@ impl Entities {
         }
     }
 
+    fn attribute_value(&self, value: &str, what: &str) -> Result<String, KritaError> {
+        if !value.contains('&') {
+            return Ok(value.to_owned());
+        }
+        let mut parts = value.split('&');
+        let mut units: Vec<u16> = parts.next().unwrap_or_default().encode_utf16().collect();
+        for part in parts {
+            let (name, rest) = part
+                .split_once(';')
+                .ok_or_else(|| malformed(format!("{what}: unterminated reference")))?;
+            let unknown = || malformed(format!("{what}: unknown reference &{name};"));
+            if name.starts_with('#') {
+                units.extend(qt_utf16(char_reference(name).ok_or_else(unknown)?));
+            } else {
+                units.extend(self.resolve(name).ok_or_else(unknown)?.encode_utf16());
+            }
+            units.extend(rest.encode_utf16());
+        }
+        Ok(String::from_utf16_lossy(&units))
+    }
+
     fn read_text(
         &self,
         event: &Event,
@@ -501,10 +523,7 @@ fn file_entry(
             b"md5sum" => &mut md5,
             _ => continue,
         };
-        let value = attribute
-            .unescape_value_with(|name| entities.resolve(name))
-            .map_err(|e| xml::error(MANIFEST, e))?;
-        *slot = Some(value.into_owned());
+        *slot = Some(entities.attribute_value(value, MANIFEST)?);
     }
     let (Some(path), Some(resource_type), Some(md5)) = (path, resource_type, md5) else {
         return Ok(None);
@@ -538,14 +557,19 @@ fn parse_meta(member: &str) -> Result<BundleMeta, KritaError> {
                     0 => return Err(malformed(format!("{META} root is not meta:meta"))),
                     1 if e.name().as_ref() == b"meta:meta-userdefined" => {
                         // Qt keeps the last value of a repeated attribute.
-                        let mut attrs =
-                            attributes(e.attributes().with_checks(false), META, |name| {
-                                entities.resolve(name)
-                            })?;
-                        meta.user_defined.push((
-                            attrs.remove("meta:name").unwrap_or_default(),
-                            attrs.remove("meta:value").unwrap_or_default(),
-                        ));
+                        let (mut name, mut value) = (String::new(), String::new());
+                        for attribute in e.attributes().with_checks(false) {
+                            let attribute = attribute.map_err(|e| xml::error(META, e))?;
+                            let raw = std::str::from_utf8(&attribute.value)
+                                .map_err(|e| xml::error(META, e))?;
+                            let read = entities.attribute_value(raw, META)?;
+                            match attribute.key.as_ref() {
+                                b"meta:name" => name = read,
+                                b"meta:value" => value = read,
+                                _ => {}
+                            }
+                        }
+                        meta.user_defined.push((name, value));
                     }
                     1 => open = Some((xml::name(e.name().as_ref()), Text::default())),
                     _ => {}

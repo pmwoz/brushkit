@@ -1604,6 +1604,45 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn character_references_in_preset_text_read_as_qdom_utf16_units() {
+        let param = |value: &str| format!(r#"<param name="a" type="string">{value}</param>"#);
+        for (value, text) in [
+            ("x&#65;y", "xAy"),
+            ("x&#x41;y", "xAy"),
+            ("x&#0;y", "x\0y"),
+            ("x&#xD800;y", "x\u{fffd}y"),
+            ("x&#4294967295;y", "x\u{d7bf}\u{fffd}y"),
+            ("x&#x10FFFF;y", "x\u{10ffff}y"),
+            ("x&#x110000;y", "x\u{fffd}\u{fffd}y"),
+            ("x&#x4010000;y", "x\u{10000}y"),
+            ("x&#xA18000;y", "x \u{fffd}y"),
+            ("x&#x1F600;y", "x\u{1f600}y"),
+            ("x&#xD83D;&#xDE00;y", "x\u{1f600}y"),
+            ("x&#xD83D;<!--a--> <!--b-->&#xDE00;y", "x\u{1f600}y"),
+            ("x&#xD83D;&e;&#xDE00;y", "x\u{1f600}y"),
+            ("x&#xD83D; &#xDE00;y", "x\u{fffd} \u{fffd}y"),
+            ("x&#xD83D;&#xD83D;&#xDE00;y", "x\u{fffd}\u{1f600}y"),
+            ("x&amp;#0;&#0;&lt;y", "x&#0;\0<y"),
+        ] {
+            let params = read_itxt_preset("", &param(value)).unwrap().params;
+            assert_eq!(params["a"], ParamValue::Text(text.into()), "{value:?}");
+        }
+        assert_eq!(
+            read_itxt_preset("", "<x>&#0;&#xD800;</x>").unwrap().name,
+            "P"
+        );
+        for value in ["x&#4294967296;y", "x&#x;y", "x&#+65;y"] {
+            assert!(
+                matches!(
+                    read_itxt_preset("", &param(value)),
+                    Err(KritaError::Malformed(_))
+                ),
+                "{value:?}"
+            );
+        }
+    }
+
+    #[test]
     fn a_preset_ends_at_its_first_u_fffe_or_u_ffff_as_qdom_reads_it() {
         let read = |text: &str| {
             let chunk = [b"preset\0\x01\0\0\0".as_slice(), &zlib(text.as_bytes())].concat();

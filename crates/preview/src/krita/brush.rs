@@ -301,20 +301,14 @@ impl<'a> Scan<'a> {
     }
 
     /// A checked value with its references read as QDom reads them. An
-    /// unknown entity is empty text. A character reference past U+FFFF is the
-    /// two UTF-16 code units Qt computes, which past U+10FFFF are no valid
-    /// pair. A lone surrogate becomes U+FFFD here.
+    /// unknown entity is empty text.
     fn expanded(&self, value: &str) -> Result<String, KritaError> {
         let mut parts = value.split('&');
         let mut units: Vec<u16> = parts.next().unwrap_or_default().encode_utf16().collect();
         for part in parts {
             let (reference, rest) = part.split_once(';').unwrap_or_default();
             match char_reference(reference) {
-                Some(code @ 0x10000..) => units.extend([
-                    ((code >> 10) + 0xd7c0) as u16,
-                    ((code & 0x3ff) + 0xdc00) as u16,
-                ]),
-                Some(code) => units.push(code as u16),
+                Some(code) => units.extend(qt_utf16(code)),
                 None => match resolve_predefined_entity(reference) {
                     Some(text) => units.extend(text.encode_utf16()),
                     None if self.declared.is_general(reference) => {
@@ -710,7 +704,7 @@ fn replacement_text(value: &str) -> String {
 
 /// QDom reads a `#` reference only from ASCII digits that fit 32 bits.
 /// `from_str_radix` alone also takes a leading `+`.
-fn char_reference(reference: &str) -> Option<u32> {
+pub(super) fn char_reference(reference: &str) -> Option<u32> {
     let (digits, radix) = match reference.strip_prefix("#x") {
         Some(hex) => (hex, 16),
         None => (reference.strip_prefix('#')?, 10),
@@ -719,6 +713,19 @@ fn char_reference(reference: &str) -> Option<u32> {
         true => u32::from_str_radix(digits, radix).ok(),
         false => None,
     }
+}
+
+/// Qt computes two UTF-16 units for references above U+FFFF, even when
+/// the value exceeds U+10FFFF and the first unit wraps.
+pub(super) fn qt_utf16(code: u32) -> impl Iterator<Item = u16> {
+    let (high, low) = match code {
+        0x10000.. => (
+            Some(((code >> 10) + 0xd7c0) as u16),
+            ((code & 0x3ff) + 0xdc00) as u16,
+        ),
+        _ => (None, code as u16),
+    };
+    high.into_iter().chain([low])
 }
 
 /// Parses a `brush_definition` value, such as a preset's own or the
