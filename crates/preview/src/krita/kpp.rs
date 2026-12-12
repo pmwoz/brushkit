@@ -926,6 +926,13 @@ pub(super) mod tests {
             r#"<!ENTITY % d "<!ENTITY e 'v'>"><!ENTITY % d "<!ENTITY f 'v'>"> %d;"#,
             r#"<!ENTITY % b "<!ENTITY e 'v'>"><!ENTITY % d "&#37;b;"> %d;"#,
             r#"<!ENTITY % d "<!ENTITY e 'v'>"><!ENTITY % a "<?p"> %a; %d; <?p?> %d;"#,
+            r#"<!ENTITY % a "e"><!ENTITY % d "<!ENTITY %a; 'v'>"> %d;"#,
+            r#"<!ENTITY % a "e"><!ENTITY % a "f"><!ENTITY % d "<!ENTITY %a; 'v'>"> %d;"#,
+            r#"<!ENTITY % d "<!ENTITY &#37; b &#34;<!ENTITY e 'v'>&#34;>">%d; %b;"#,
+            r#"<!ENTITY % d "&#37;b;"> %d; <!ENTITY % b "<!ENTITY e 'v'>"> %d;"#,
+            r#"<!ENTITY % b "<!ELEMENT x ANY>"><!ENTITY % d "%b;<!ENTITY e 'v'>"> %d;"#,
+            r#"<!ENTITY % b "<!ENTITY e"><!ENTITY % d "%b; 'v'>"> %d;"#,
+            r#"<!ENTITY % d "%b;<!ENTITY e 'v'>"> %d;"#,
         ] {
             assert!(
                 matches!(brush(subset), Err(KritaError::Malformed(_))),
@@ -943,6 +950,18 @@ pub(super) mod tests {
             r#"<!ENTITY % e "<!ENTITY e 'v'>"> %e;"#,
             r#"<!ENTITY % d "<!ENTITY e 'v'>"><!ENTITY % a "<?p"> %a; %d; <?p?>"#,
             r#"<!ENTITY % d "<!ENTITY e 'v'>"><!ENTITY % a "<?p"> %a; <?p?> %a; %d; <?p?>"#,
+            r#"<!ENTITY % a "e"><!ENTITY % d "<!ENTITY %a; 'v'>">"#,
+            r#"<!ENTITY % a "f"><!ENTITY % d "<!ENTITY %a; 'v'>"> %d;"#,
+            r#"<!ENTITY % a "f"><!ENTITY % a "e"><!ENTITY % d "<!ENTITY %a; 'v'>"> %d;"#,
+            r#"<!ENTITY % d "<!ENTITY &#37; b &#34;<!ENTITY e 'v'>&#34;>">%d;"#,
+            r#"<!ENTITY % b ""><!ENTITY % d "<!ENTITY &#37; b &#34;<!ENTITY e 'v'>&#34;>">%d; %b;"#,
+            r#"<!ENTITY % d "&#37;b;"> %d; <!ENTITY % b "<!ENTITY e 'v'>">"#,
+            r#"<!ENTITY % d "&#37;b;"> %d; <!ENTITY % b "<!ENTITY f 'v'>"> <!ENTITY % b "<!ENTITY e 'v'>"> %d;"#,
+            r#"<!ENTITY % d "%b;"> %d; <!ENTITY % b "<!ENTITY e 'v'>"> %d;"#,
+            r#"<!ENTITY % a "&#37;b;"><!ENTITY % d "%a;"><!ENTITY % b "<!ENTITY e 'v'>"> %d;"#,
+            r#"<!ENTITY % d ""> %d; %d;"#,
+            r#"<!ENTITY % d "<!ENTITY f 'v'>"> %d; %d;"#,
+            r#"<!ENTITY % b "<!ENTITY f"><!ENTITY % d "%b; 'v'>"> %d;"#,
         ] {
             match brush(subset) {
                 Ok(BrushDefinition {
@@ -952,6 +971,20 @@ pub(super) mod tests {
                 other => panic!("{subset}: {other:?}"),
             }
         }
+    }
+
+    #[test]
+    fn parameter_substitutions_share_one_limit_per_document() {
+        let brush = |references: usize| {
+            brush_both_ways(&format!(
+                r#"<!DOCTYPE x [<!ENTITY % a "{}"><!ENTITY % b "{}">]>{TIP}"#,
+                "x".repeat(1 << 20),
+                "%a;".repeat(references)
+            ))
+        };
+        let limit = MAX_PRESET_XML_BYTES >> 20;
+        assert!(brush(limit).is_ok());
+        assert!(matches!(brush(limit + 1), Err(KritaError::Malformed(_))));
     }
 
     #[test]
@@ -1298,6 +1331,8 @@ pub(super) mod tests {
             r#"<!ENTITY e "20%">"#,
             "<!ENTITY e '%a'>",
             r#"<!ENTITY % a "&#37;"><!ENTITY b "%a;">"#,
+            r#"<!ENTITY % a "&#37;"><!ENTITY b "%a;1;">"#,
+            r#"<!ENTITY % a "&#37;c;"><!ENTITY % c "&#37;"><!ENTITY b "%a;">"#,
             r#"<!ENTITY % a "&#37;c"><!ENTITY b "%a;">"#,
             r#"<!ENTITY % a "&#37;"><!ENTITY % a "v"><!ENTITY b "%a;">"#,
             r#"<!ENTITY % a "&#37;"><!ENTITY % b "%a;">"#,
@@ -1318,6 +1353,7 @@ pub(super) mod tests {
             r#"<!ENTITY % a "&#37;">"#,
             r#"<!ENTITY % a "v"><!ENTITY b "%a;">"#,
             r#"<!ENTITY % a "&#37;c;"><!ENTITY b "%a;">"#,
+            r#"<!ENTITY % c "v"><!ENTITY % a "&#37;c;"><!ENTITY b "%a;">"#,
             r#"<!ENTITY % a "&#37;"><!ENTITY b "%a;c;">"#,
             r#"<!ENTITY % a "&#37;c"><!ENTITY b "%a;;">"#,
             r#"<!ENTITY % a "v"><!ENTITY % a "&#37;"><!ENTITY b "%a;">"#,

@@ -5,8 +5,10 @@
 use super::xml::qt_input;
 use super::{malformed, too_large, KritaError, MAX_PRESET_XML_BYTES};
 use quick_xml::escape::resolve_predefined_entity;
-use std::collections::{BTreeMap, BTreeSet};
+use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::mem;
+use std::rc::Rc;
 use unicode_general_category::{get_general_category, GeneralCategory};
 
 /// The `<Brush>` element of a preset's `brush_definition` param.
@@ -112,15 +114,16 @@ pub enum MaskFalloff {
 }
 
 const WHAT: &str = "brush_definition";
+const PARAMETER_DEPTH: u8 = 2;
 
 /// Reads a `brush_definition` as Krita 5's Qt 5 does: `QDomDocument::setContent`,
 /// then the document's first child element named `Brush` and, for an auto
 /// tip, that element's first child element named `MaskGenerator`. QDom keeps
 /// the elements it made before an error, so a brush whose root opened as
 /// `<Brush>` reads up to the first error, and `None` means Krita finds no
-/// brush. This does not check the grammar of the declarations inside a
-/// document type's internal subset or expand the entities they declare: a
-/// reference it reads to a declared general entity fails.
+/// brush. The internal subset scan follows parameter entities to find names
+/// without checking the full grammar of declarations. A reference it reads
+/// to a declared general entity fails.
 pub(super) fn read_brush(text: &str) -> Result<Option<BrushDefinition>, KritaError> {
     let mut s = Scan::new(text);
     if !(s.prolog() && s.eat("<")) {
@@ -138,16 +141,18 @@ pub(super) fn qt_input_after_prolog(text: &str) -> Option<(&str, Declared)> {
 pub(super) struct Declared {
     names: BTreeMap<String, Entity>,
     may_declare_any_name: bool,
-    incomplete_references: BTreeSet<String>,
+    parameter_bytes: usize,
 }
 
 enum Entity {
     General,
     ExternalParameter,
-    Parameter(String),
+    Parameter {
+        text: Rc<str>,
+        has_percent: bool,
+        scanned: Option<(usize, u8, bool)>,
+    },
     UnsupportedParameter,
-    Scanned,
-    OpensInstruction,
 }
 
 enum SubsetEnd {
@@ -166,14 +171,42 @@ impl Declared {
         matches!(self.names.get(name), Some(Entity::General))
     }
 
-    fn valid_entity_value(&self, value: &str) -> bool {
-        value.split('%').skip(1).all(|part| {
-            // Qt can finish a reference that starts in a replacement with
-            // the text after it, as in `%a;c;` when `a` supplies `%`.
-            part.split_once(';').is_some_and(|(name, rest)| {
-                is_name(name) && (!self.incomplete_references.contains(name) || rest.contains(';'))
-            })
-        })
+    /// Qt reads a literal `%name;` now, even when its replacement starts
+    /// another reference that ends in the enclosing value. A percent from
+    /// `&#37;` takes effect only when the declared entity is used.
+    fn entity_value<'a>(&mut self, value: &'a str, parameter: bool) -> Option<Cow<'a, str>> {
+        let mut current = Cow::Borrowed(value);
+        for depth in 0..=PARAMETER_DEPTH {
+            if !current.contains('%') {
+                return Some(current);
+            }
+            let mut chunks = current.split('%');
+            let mut result = chunks.next()?.to_string();
+            for part in chunks {
+                let (name, rest) = part.split_once(';').filter(|(name, _)| is_name(name))?;
+                let replacement = match self.names.get(name) {
+                    Some(Entity::Parameter { text, .. })
+                        if depth == PARAMETER_DEPTH && !text.is_empty() =>
+                    {
+                        return None;
+                    }
+                    Some(Entity::Parameter {
+                        text, has_percent, ..
+                    }) if parameter || *has_percent => text.as_ref(),
+                    _ => "",
+                };
+                if replacement.len() > MAX_PRESET_XML_BYTES - self.parameter_bytes
+                    || result.len() + replacement.len() + rest.len() > MAX_PRESET_XML_BYTES
+                {
+                    return None;
+                }
+                self.parameter_bytes += replacement.len();
+                result.push_str(replacement);
+                result.push_str(rest);
+            }
+            current = Cow::Owned(result);
+        }
+        Some(current)
     }
 }
 
@@ -421,7 +454,9 @@ impl<'a> Scan<'a> {
                 let Some(name) = self.name().filter(|_| self.eat(";")) else {
                     return SubsetEnd::Stopped;
                 };
-                let opens_instruction = self.include_parameter(name, parameter_depth);
+                let Some(opens_instruction) = self.include_parameter(name, parameter_depth) else {
+                    return SubsetEnd::Stopped;
+                };
                 if opens_instruction && self.until("?>").is_none() {
                     return SubsetEnd::InInstruction;
                 }
@@ -429,7 +464,7 @@ impl<'a> Scan<'a> {
             } else if self.eat("<!ATTLIST") {
                 self.markup_declaration(true)
             } else if self.eat("<!ENTITY") {
-                self.entity_declaration(parameter_depth)
+                self.entity_declaration()
             } else if self.eat("<!ELEMENT") || self.eat("<!NOTATION") {
                 self.markup_declaration(false)
             } else {
@@ -441,7 +476,7 @@ impl<'a> Scan<'a> {
         }
     }
 
-    fn entity_declaration(&mut self, parameter_depth: u8) -> bool {
+    fn entity_declaration(&mut self) -> bool {
         if !self.space() {
             return false;
         }
@@ -458,7 +493,7 @@ impl<'a> Scan<'a> {
         let value = if self.rest.starts_with(['"', '\'']) {
             let Some(value) = self
                 .quoted()
-                .filter(|v| self.declared.valid_entity_value(v))
+                .and_then(|v| self.declared.entity_value(v, parameter))
             else {
                 return false;
             };
@@ -469,17 +504,17 @@ impl<'a> Scan<'a> {
 
         // Qt keeps the first declaration across general and parameter entities.
         let entry = self.declared.names.entry(name.into());
-        let entity = entry.or_insert_with(|| match (parameter, value) {
+        let entity = entry.or_insert_with(|| match (parameter, value.as_deref()) {
             (false, _) => Entity::General,
             (true, None) => Entity::ExternalParameter,
-            (true, Some(v)) if parameter_depth == 0 && !v.contains('%') => {
+            (true, Some(v)) => {
                 let text = replacement_text(v);
-                if !percent_signs_start_references(&text) {
-                    self.declared.incomplete_references.insert(name.into());
+                Entity::Parameter {
+                    has_percent: text.contains('%'),
+                    text,
+                    scanned: None,
                 }
-                Entity::Parameter(text)
             }
-            _ => Entity::UnsupportedParameter,
         });
         if parameter && value.is_some() && matches!(entity, Entity::ExternalParameter) {
             *entity = Entity::UnsupportedParameter;
@@ -489,32 +524,45 @@ impl<'a> Scan<'a> {
 
     /// Qt 5.15.7 rejects a third level. A processing instruction can start
     /// in a replacement and end in the surrounding subset.
-    fn include_parameter(&mut self, name: &str, parameter_depth: u8) -> bool {
-        let Some(entity) = self.declared.names.get_mut(name) else {
-            return false;
+    fn include_parameter(&mut self, name: &str, parameter_depth: u8) -> Option<bool> {
+        let declarations = self.declared.names.len();
+        let Some(entity) = self.declared.names.get(name) else {
+            return Some(false);
         };
-        if parameter_depth == 2 || matches!(entity, Entity::General | Entity::ExternalParameter) {
-            return false;
+        if parameter_depth == PARAMETER_DEPTH
+            || matches!(entity, Entity::General | Entity::ExternalParameter)
+        {
+            return Some(false);
         }
         self.declared.may_declare_any_name = true;
-        let text = match entity {
-            Entity::Parameter(text) => mem::take(text),
-            Entity::OpensInstruction => return true,
-            _ => return false,
+        let Entity::Parameter {
+            text,
+            has_percent,
+            scanned,
+        } = entity
+        else {
+            return Some(false);
         };
-        *entity = Entity::Scanned;
+        if let Some((count, depth, result)) = scanned {
+            if !has_percent || *count == declarations && *depth == parameter_depth {
+                return Some(*result);
+            }
+        }
+        if text.len() > MAX_PRESET_XML_BYTES - self.declared.parameter_bytes {
+            return None;
+        }
+        self.declared.parameter_bytes += text.len();
+        let text = Rc::clone(text);
         let mut s = Scan {
             rest: &text,
             declared: mem::take(&mut self.declared),
         };
         let open = matches!(s.subset(parameter_depth + 1), SubsetEnd::InInstruction);
         self.declared = s.declared;
-        if open {
-            self.declared
-                .names
-                .insert(name.into(), Entity::OpensInstruction);
+        if let Some(Entity::Parameter { scanned, .. }) = self.declared.names.get_mut(name) {
+            *scanned = Some((declarations, parameter_depth, open));
         }
-        open
+        Some(open)
     }
 
     /// The quoted values of an attribute list are attribute values. Those of
@@ -694,14 +742,10 @@ pub(super) fn first_bad_reference(text: &str) -> Option<usize> {
     })
 }
 
-fn percent_signs_start_references(value: &str) -> bool {
-    value
-        .split('%')
-        .skip(1)
-        .all(|part| part.split_once(';').is_some_and(|(name, _)| is_name(name)))
-}
-
-fn replacement_text(value: &str) -> String {
+fn replacement_text(value: &str) -> Rc<str> {
+    if !value.contains('&') {
+        return value.into();
+    }
     let mut parts = value.split('&');
     let mut text = parts.next().unwrap_or_default().to_string();
     for part in parts {
@@ -719,7 +763,7 @@ fn replacement_text(value: &str) -> String {
             }
         }
     }
-    text
+    text.into()
 }
 
 /// QDom reads a `#` reference only from ASCII digits that fit 32 bits.
@@ -756,7 +800,9 @@ pub(super) fn qt_utf16(code: u32) -> impl Iterator<Item = u16> {
 /// attribute keeps its last value and an unknown entity reads as empty text.
 /// A text in which Krita finds no brush is [`KritaError::Malformed`], and so
 /// is one whose start tags or character data refer to an entity its document
-/// type declares before QDom's first error. A `text` over
+/// type declares before QDom's first error. The internal subset fails if
+/// copying and scanning parameter replacements takes more than
+/// [`MAX_PRESET_XML_BYTES`] bytes in total. A `text` over
 /// [`MAX_PRESET_XML_BYTES`] is [`KritaError::TooLarge`].
 pub fn parse_brush_definition(text: &str) -> Result<BrushDefinition, KritaError> {
     if text.len() > MAX_PRESET_XML_BYTES {
