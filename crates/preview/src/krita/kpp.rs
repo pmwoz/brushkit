@@ -352,7 +352,11 @@ fn parse_preset(xml: &str, version: KppVersion) -> Result<Parts, KritaError> {
             Event::PI(pi) => {
                 let target = pi.target().split(|&b| b == b'?').next().unwrap_or_default();
                 check_name(target)?;
+                if target.eq_ignore_ascii_case(b"xml") {
+                    return Err(malformed("preset XML uses the reserved xml target"));
+                }
             }
+            Event::Decl(_) => return Err(malformed("preset XML declaration inside the root")),
             Event::Eof => break,
             _ => {}
         }
