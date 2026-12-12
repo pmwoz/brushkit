@@ -712,6 +712,8 @@ fn a_file_entry_resolves_attributes_in_order() {
     let ns = "urn:oasis:names:tc:opendocument:xmlns:manifest:1.0";
     let late = format!(r#"n:md5sum="a" xmlns:n="{ns}""#);
     let early = format!(r#"xmlns:n="{ns}" n:md5sum="b""#);
+    let escaped = ns.replacen(':', "&#58;", 1);
+    let escaped_binding = format!(r#"n:md5sum="a" xmlns:n="{escaped}" n:md5sum="b""#);
     for (inherited, attributes, md5) in [
         (ns, r#"n:md5sum="a" xmlns:n="x""#, Some("a")),
         (ns, r#"n:md5sum="a" xmlns:n="x" n:md5sum="b""#, Some("a")),
@@ -719,6 +721,8 @@ fn a_file_entry_resolves_attributes_in_order() {
         (ns, r#"xmlns:n="x" n:md5sum="b""#, None),
         ("x", &late, None),
         ("x", &early, Some("b")),
+        (&escaped, &late, Some("a")),
+        (ns, &escaped_binding, Some("b")),
     ] {
         let manifest = format!(
             r#"<m:manifest xmlns:m="{ns}" xmlns:n="{inherited}"><m:file-entry m:media-type="brushes" m:full-path="brushes/a" {attributes}/></m:manifest>"#
@@ -726,7 +730,7 @@ fn a_file_entry_resolves_attributes_in_order() {
         let bytes = bundle_with_xml(manifest.as_bytes(), META.as_bytes());
         let bundle = Bundle::open(&bytes).unwrap();
         let checksums = bundle.resources().iter().map(|r| r.md5.as_str());
-        assert!(checksums.eq(md5), "{attributes}");
+        assert!(checksums.eq(md5), "{manifest}");
     }
 }
 
