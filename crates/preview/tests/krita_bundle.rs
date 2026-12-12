@@ -1000,6 +1000,11 @@ fn content_before_a_manifest_or_meta_root_fails_as_qdom_fails_it() {
         "&amp;",
         "\u{c}",
         "<!-- c --><?xml version=\"1.0\"?>",
+        r#"<!DOCTYPE x [<!ENTITY e "a > b & c">]>"#,
+        r#"<!DOCTYPE x [<!ENTITY % a "<!--"> %a; ok --> %a; <!ENTITY e 'v'> --> <!ENTITY x "a & b">]>"#,
+        r#"<!DOCTYPE x [<!ELEMENT x ">">]>"#,
+        r#"<!DOCTYPE x [<!ATTLIST x ">">]>"#,
+        r#"<!DOCTYPE x [<!NOTATION x ">">]>"#,
     ] {
         for (manifest, meta) in prefixed(prefix) {
             assert!(
@@ -1008,7 +1013,14 @@ fn content_before_a_manifest_or_meta_root_fails_as_qdom_fails_it() {
             );
         }
     }
-    for prefix in [" \r\n\t", "<!-- c -->", "<?xml version=\"1.0\"?>"] {
+    for prefix in [
+        " \r\n\t",
+        "<!-- c -->",
+        "<?xml version=\"1.0\"?>",
+        r#"<!DOCTYPE x [<!ENTITY e "a > b &amp; c">]>"#,
+        r#"<!DOCTYPE x [<!ELEMENT x ANY><!ATTLIST x a CDATA "v"><!NOTATION n SYSTEM "s">]>"#,
+        r#"<!DOCTYPE x [<!ENTITY % a "<!--"> %a; ok --> %a; <!ELEMENT x ANY> -->]>"#,
+    ] {
         for (manifest, meta) in prefixed(prefix) {
             assert_eq!(
                 open(&manifest, &meta).unwrap(),
@@ -1016,6 +1028,49 @@ fn content_before_a_manifest_or_meta_root_fails_as_qdom_fails_it() {
                 "{manifest:?} {meta:?}"
             );
         }
+    }
+}
+
+#[test]
+fn a_parameter_entity_can_open_two_comments_before_the_root() {
+    let manifest = r#"<m:manifest xmlns:m="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0"><m:file-entry m:media-type="brushes" m:full-path="brushes/test.png" m:md5sum="01"/></m:manifest>"#;
+    let meta = "<meta:meta><dc:title>P</dc:title></meta:meta>";
+    let zip = |manifest: &str, meta: &str| {
+        zip_with(&[
+            ("META-INF/manifest.xml", manifest.as_bytes()),
+            ("meta.xml", meta.as_bytes()),
+            ("brushes/test.png", b"x".as_slice()),
+        ])
+    };
+    let bundles = |after: &str| {
+        let xml = |root: &str, body: &str| {
+            format!(
+                r#"<!DOCTYPE {root} [<!ENTITY % a "<!--"> %a; ok --> %a; <!ENTITY e 'v'> -->]>{body}{after}"#
+            )
+        };
+        [
+            zip(&xml("m:manifest", manifest), meta),
+            zip(manifest, &xml("meta:meta", meta)),
+        ]
+    };
+    for bytes in bundles("") {
+        let bundle = Bundle::open(&bytes).unwrap();
+        assert_eq!(bundle.meta().elements["dc:title"], "P");
+        assert_eq!(
+            bundle.resources(),
+            [BundleResource {
+                resource_type: "brushes".into(),
+                path: "brushes/test.png".into(),
+                md5: "01".into(),
+                tags: Vec::new(),
+            }]
+        );
+    }
+    for bytes in bundles("text") {
+        assert!(matches!(
+            Bundle::open(&bytes),
+            Err(KritaError::Malformed(_))
+        ));
     }
 }
 

@@ -292,13 +292,26 @@ enum Entities {
 }
 
 impl Entities {
-    fn before_root(member: &str, text: &str, what: &str) -> Result<Self, KritaError> {
+    fn before_root<'a>(member: &'a str, what: &str) -> Result<(&'a str, Self), KritaError> {
+        let text = member.strip_prefix('\u{feff}').unwrap_or(member);
         if declares_other_encoding(member.as_bytes()) {
-            return Ok(Self::OtherEncoding);
+            return Ok((text, Self::OtherEncoding));
         }
-        qt_input_after_prolog(text)
-            .map(|(_, declared)| Self::Utf8(declared))
-            .ok_or_else(|| malformed(format!("{what} fails before its root")))
+        let (root, declared) = qt_input_after_prolog(text)
+            .ok_or_else(|| malformed(format!("{what} fails before its root")))?;
+        let input = if declared.has_unchecked_dtd_markup {
+            text
+        } else {
+            root
+        };
+        Ok((input, Self::Utf8(declared)))
+    }
+
+    fn after_root(&self, text: &str, root_end: u64, what: &str) -> Result<(), KritaError> {
+        if matches!(self, Self::Utf8(_)) && !qt_reads_after_root(&text[root_end as usize..]) {
+            return Err(malformed(format!("{what} fails after its root")));
+        }
+        Ok(())
     }
 
     fn resolve(&self, name: &str) -> Option<&'static str> {
@@ -335,16 +348,6 @@ impl Entities {
             xml::reference(r, what)?;
         }
         Ok(())
-    }
-}
-
-fn after_root(member: &str, text: &str, root_end: u64, what: &str) -> Result<(), KritaError> {
-    if declares_other_encoding(member.as_bytes()) {
-        return Ok(());
-    }
-    match qt_reads_after_root(&text[root_end as usize..]) {
-        true => Ok(()),
-        false => Err(malformed(format!("{what} fails after its root"))),
     }
 }
 
@@ -487,8 +490,7 @@ fn check_markup(
 /// `manifest` in the OpenDocument manifest namespace, and each `file-entry`
 /// child in that namespace is an entry, its attributes in that namespace too.
 fn parse_manifest(member: &str) -> Result<Vec<BundleResource>, KritaError> {
-    let text = member.strip_prefix('\u{feff}').unwrap_or(member);
-    let entities = Entities::before_root(member, text, MANIFEST)?;
+    let (text, entities) = Entities::before_root(member, MANIFEST)?;
     let mut reader = NsReader::from_str(text);
     let mut entries: Vec<BundleResource> = Vec::new();
     let mut index = HashMap::new();
@@ -568,7 +570,7 @@ fn parse_manifest(member: &str) -> Result<Vec<BundleResource>, KritaError> {
             }
         }
         if depth == 0 && root.is_some() {
-            after_root(member, text, reader.buffer_position(), MANIFEST)?;
+            entities.after_root(text, reader.buffer_position(), MANIFEST)?;
             break;
         }
     }
@@ -686,8 +688,7 @@ fn file_entry(
 /// Reads `meta.xml` as Krita does, by qualified tag names: Krita bundles
 /// before 5 declare no namespaces.
 fn parse_meta(member: &str) -> Result<BundleMeta, KritaError> {
-    let text = member.strip_prefix('\u{feff}').unwrap_or(member);
-    let entities = Entities::before_root(member, text, META)?;
+    let (text, entities) = Entities::before_root(member, META)?;
     let mut reader = Reader::from_str(text);
     let mut meta = BundleMeta::default();
     let mut depth = 0usize;
@@ -736,7 +737,7 @@ fn parse_meta(member: &str) -> Result<BundleMeta, KritaError> {
             }
         }
         if depth == 0 && root {
-            after_root(member, text, reader.buffer_position(), META)?;
+            entities.after_root(text, reader.buffer_position(), META)?;
             break;
         }
     }
