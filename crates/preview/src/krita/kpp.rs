@@ -5,7 +5,7 @@ use super::brush::{
     is_name, qt_entity, qt_input_after_prolog, qt_reads_after_root, read_brush, BrushDefinition,
     Tip,
 };
-use super::xml::{self, attributes, Text};
+use super::xml::{self, Text};
 use super::{malformed, png_text, too_large, KritaError};
 use base64::alphabet::STANDARD;
 use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
@@ -270,6 +270,9 @@ fn parse_preset(xml: &str, version: KppVersion) -> Result<Parts, KritaError> {
     let (xml, declared) =
         qt_input_after_prolog(xml).ok_or_else(|| malformed("preset XML fails before its root"))?;
     let entity = |name: &str| qt_entity(name, &declared);
+    // Qt keeps the last value of a repeated attribute.
+    let attributes =
+        |e: &BytesStart| xml::attributes(e.attributes().with_checks(false), WHAT, entity);
     let mut reader = Reader::from_str(xml);
     let mut depth = 0usize;
     let mut root = None;
@@ -292,15 +295,20 @@ fn parse_preset(xml: &str, version: KppVersion) -> Result<Parts, KritaError> {
         }
         match &event {
             Event::Start(e) | Event::Empty(e) => {
-                if !qt_names(e) {
-                    return Err(malformed("preset XML has an invalid name"));
-                }
                 let element = e.name();
                 let element = element.as_ref();
+                check_name(element)?;
+                for attribute in e.attributes().with_checks(false) {
+                    let attribute = attribute.map_err(|e| xml::error(WHAT, e))?;
+                    check_name(attribute.key.as_ref())?;
+                    if attribute.value.contains(&b'<') {
+                        return Err(malformed("preset XML attribute contains a literal '<'"));
+                    }
+                }
                 if open.is_some() {
                     // Text of a nested element counts toward the open one's.
                 } else if depth == 0 {
-                    root = Some(attributes(e, WHAT, entity)?);
+                    root = Some(attributes(e)?);
                 } else if depth == 1 && element == b"param" {
                     param_count += 1;
                     if param_count > MAX_PRESET_PARAMS {
@@ -310,7 +318,7 @@ fn parse_preset(xml: &str, version: KppVersion) -> Result<Parts, KritaError> {
                             MAX_PRESET_PARAMS,
                         ));
                     }
-                    let mut attrs = attributes(e, WHAT, entity)?;
+                    let mut attrs = attributes(e)?;
                     let name = attrs.remove("name").unwrap_or_default();
                     let bytes = attrs.get("type").map(String::as_str) == Some("bytearray");
                     open = Some((Open::Param { name, bytes }, depth, Text::default()));
@@ -329,11 +337,7 @@ fn parse_preset(xml: &str, version: KppVersion) -> Result<Parts, KritaError> {
                             MAX_PRESET_RESOURCES,
                         ));
                     }
-                    open = Some((
-                        Open::Resource(attributes(e, WHAT, entity)?),
-                        depth,
-                        Text::default(),
-                    ));
+                    open = Some((Open::Resource(attributes(e)?), depth, Text::default()));
                 }
                 if matches!(event, Event::Start(_)) {
                     depth += 1;
@@ -349,11 +353,13 @@ fn parse_preset(xml: &str, version: KppVersion) -> Result<Parts, KritaError> {
                 xml::reference(r, WHAT)?;
             }
             Event::PI(pi) => {
-                let target = pi.target().split(|&b| b == b'?').next();
-                if !target.is_some_and(qt_name) {
-                    return Err(malformed("preset XML has an invalid name"));
+                let target = pi.target().split(|&b| b == b'?').next().unwrap_or_default();
+                check_name(target)?;
+                if target.eq_ignore_ascii_case(b"xml") {
+                    return Err(malformed("preset XML uses the reserved xml target"));
                 }
             }
+            Event::Decl(_) => return Err(malformed("preset XML declaration inside the root")),
             Event::Eof => break,
             _ => {}
         }
@@ -408,17 +414,12 @@ fn parse_preset(xml: &str, version: KppVersion) -> Result<Parts, KritaError> {
     })
 }
 
-fn qt_names(element: &BytesStart) -> bool {
-    let mut attributes = element.attributes();
-    attributes.with_checks(false);
-    let keys = attributes.flatten().map(|attribute| attribute.key);
-    std::iter::once(element.name())
-        .chain(keys)
-        .all(|name| qt_name(name.as_ref()))
-}
-
-fn qt_name(name: &[u8]) -> bool {
-    std::str::from_utf8(name).is_ok_and(is_name)
+fn check_name(name: &[u8]) -> Result<(), KritaError> {
+    if std::str::from_utf8(name).is_ok_and(is_name) {
+        Ok(())
+    } else {
+        Err(malformed("preset XML has an invalid name"))
+    }
 }
 
 fn brush(text: String, bytes: bool) -> Result<Option<BrushDefinition>, KritaError> {
@@ -1658,6 +1659,112 @@ pub(super) mod tests {
         assert_eq!(space.unwrap().name, "Exact");
         let version_x = read(&[text("version:x", "5.0"), preset("preset", "VersionX")]);
         assert!(matches!(version_x, Err(KritaError::Unsupported(_))));
+    }
+
+    /// Qt 5.15.7's `QDomDocument::setContent` reads name `b` from each
+    /// repeated attribute below.
+    #[test]
+    fn a_repeated_attribute_keeps_its_last_value_as_qdom_reads_it() {
+        let root = parse_kpp(&kpp(
+            "5.0",
+            r#"<Preset name="a" name="b" paintopid="paintbrush"/>"#,
+        ))
+        .unwrap();
+        assert_eq!(root.name, "b");
+
+        let preset = parse_kpp(&kpp(
+            "5.0",
+            r#"<Preset name="a" name="b" paintopid="paintbrush"><param name="a" name="b">value</param><resources><resource name="a" name="b">AAEC</resource></resources></Preset>"#,
+        ))
+        .unwrap();
+        assert_eq!(preset.name, "b");
+        assert_eq!(
+            preset.params.into_iter().collect::<Vec<_>>(),
+            [("b".to_string(), ParamValue::Text("value".into()))]
+        );
+        assert_eq!(
+            preset
+                .resources
+                .iter()
+                .map(|r| r.name.as_str())
+                .collect::<Vec<_>>(),
+            ["b"]
+        );
+    }
+
+    #[test]
+    fn an_attribute_cannot_contain_a_literal_less_than_even_when_overwritten() {
+        for text in [
+            r#"<Preset name="a<b" name="c" paintopid="paintbrush"/>"#,
+            r#"<Preset name="a" name="b<c" paintopid="paintbrush"/>"#,
+            r#"<Preset name="P" paintopid="paintbrush"><x a="<"/></Preset>"#,
+        ] {
+            assert!(
+                matches!(parse_kpp(&kpp("5.0", text)), Err(KritaError::Malformed(_))),
+                "{text}"
+            );
+        }
+        let escaped = r#"<Preset name="a" name="b&lt;c" paintopid="paintbrush"/>"#;
+        assert_eq!(parse_kpp(&kpp("5.0", escaped)).unwrap().name, "b<c");
+    }
+
+    /// Qt 5.15.7's `QDomDocument::setContent` fails each malformed attribute
+    /// below on an element the preset does not read, and reads the rest.
+    #[test]
+    fn a_malformed_attribute_on_a_skipped_element_fails_as_qdom_fails_it() {
+        let preset = |child: &str| {
+            parse_kpp(&kpp(
+                "5.0",
+                &format!(r#"<Preset name="P" paintopid="paintbrush">{child}</Preset>"#),
+            ))
+        };
+        for child in [
+            "<x a/>",
+            "<x a></x>",
+            r#"<x ="1"/>"#,
+            r#"<x = "1"/>"#,
+            "<x a=1/>",
+            r#"<x a="x" a="y" b/>"#,
+            r#"<param name="a"><x a b="1"/></param>"#,
+        ] {
+            assert!(
+                matches!(preset(child), Err(KritaError::Malformed(_))),
+                "{child}"
+            );
+        }
+        for child in [r#"<x a="x" a="y"/>"#, r#"<x a = "1"/>"#] {
+            assert_eq!(preset(child).unwrap().name, "P", "{child}");
+        }
+    }
+
+    /// Qt 5.15.7's `QDomDocument::setContent` fails a processing instruction
+    /// whose target is `xml` in any case inside the root, and reads the rest.
+    #[test]
+    fn an_xml_target_inside_the_root_fails_as_qdom_fails_it() {
+        let root = r#"<Preset name="P" paintopid="paintbrush">"#;
+        for inside in [
+            r#"<?xml version="1.0"?>"#,
+            "<?xml?>",
+            "<?XML x?>",
+            "<?xMl x?>",
+            "<?XML?foo?>",
+            r#"<param name="a">ok<?Xml data?></param>"#,
+        ] {
+            assert!(
+                matches!(
+                    parse_kpp(&kpp("5.0", &format!("{root}{inside}</Preset>"))),
+                    Err(KritaError::Malformed(_))
+                ),
+                "{inside}"
+            );
+        }
+        for text in [
+            format!("{root}<?pi data?></Preset>"),
+            format!("{root}<?xml-stylesheet x?></Preset>"),
+            format!(r#"<?xml version="1.0"?>{root}</Preset>"#),
+        ] {
+            assert_eq!(parse_kpp(&kpp("5.0", &text)).unwrap().name, "P", "{text}");
+        }
     }
 
     #[test]
