@@ -486,8 +486,12 @@ fn parse_meta(member: &str) -> Result<BundleMeta, KritaError> {
                     0 if e.name().as_ref() == b"meta:meta" => root = true,
                     0 => return Err(malformed(format!("{META} root is not meta:meta"))),
                     1 if e.name().as_ref() == b"meta:meta-userdefined" => {
-                        let mut attrs =
-                            attributes(&mut e.attributes(), META, resolve_predefined_entity)?;
+                        // Qt keeps the last value of a repeated attribute.
+                        let mut attrs = attributes(
+                            e.attributes().with_checks(false),
+                            META,
+                            resolve_predefined_entity,
+                        )?;
                         meta.user_defined.push((
                             attrs.remove("meta:name").unwrap_or_default(),
                             attrs.remove("meta:value").unwrap_or_default(),

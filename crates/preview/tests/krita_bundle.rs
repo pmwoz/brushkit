@@ -510,7 +510,6 @@ fn bundle_with_xml(manifest: &[u8], meta: &[u8]) -> Vec<u8> {
 }
 
 /// Qt 5.15.7 reads the manifest with namespace processing and meta without it.
-/// The Latin-1 cases differ by design.
 #[test]
 fn invalid_utf_8_in_a_manifest_or_meta_reads_as_u_fffd_as_qdom_reads_it() {
     let root = br#"<m:manifest xmlns:m="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0""#;
@@ -644,4 +643,58 @@ fn the_decoded_size_limit_counts_only_text_before_the_xml_end_marker() {
     assert!(matches!(open(&inside), Err(KritaError::TooLarge { .. })));
     let after = ["<meta:meta/>\u{fffe}".as_bytes(), &bytes].concat();
     assert_eq!(open(&after), Ok(()));
+}
+
+/// Each expected result comes from Qt 5.15.7's `QDomDocument::setContent` on
+/// the same `meta.xml`, read from a file without namespace processing, as
+/// Krita 5 reads it.
+#[test]
+fn a_repeated_user_defined_attribute_keeps_its_last_value_as_qdom_reads_it() {
+    let open = |attributes: &str| {
+        let meta = format!("<meta:meta><meta:meta-userdefined {attributes}/></meta:meta>");
+        Bundle::open(&bundle_with_xml(manifest(&[]).as_bytes(), meta.as_bytes()))
+            .map(|b| b.meta().user_defined.clone())
+    };
+    for (attributes, name) in [
+        (r#"meta:name="tag" meta:value="a""#, "tag"),
+        (
+            r#"meta:name="tag" meta:name="other" meta:value="a""#,
+            "other",
+        ),
+        (
+            r#"meta:name="tag"meta:name="other" meta:value="a""#,
+            "other",
+        ),
+        (
+            "meta:name = \"tag\"\nmeta:name = 'other' meta:value=\"a\"",
+            "other",
+        ),
+        (r#"meta:name="tag" meta:value="ink" meta:value="a""#, "tag"),
+        (
+            r#"meta:name="tag" meta:name="a&lt;b" meta:value="a""#,
+            "a<b",
+        ),
+    ] {
+        assert_eq!(
+            open(attributes).unwrap(),
+            [(name.to_string(), "a".to_string())],
+            "{attributes}"
+        );
+    }
+    for attributes in [
+        r#"meta:name="tag" meta:name="other"/meta:value="a""#,
+        r#"meta:name/="tag" meta:name/="other" meta:value="a""#,
+        r#"meta:name="tag" meta:name=other meta:value="a""#,
+        r#"meta:name="tag" meta:name meta:value="a""#,
+        r#"meta:name="tag" meta:name="other meta:value="a""#,
+        r#"meta:name="a&b" meta:name="other" meta:value="a""#,
+        r#"meta:name="a<b" meta:name="other" meta:value="a""#,
+        r#"meta:name="tag" meta:name="a<b" meta:value="a""#,
+        r#"meta:name="a<b" meta:value="a""#,
+    ] {
+        assert!(
+            matches!(open(attributes), Err(KritaError::Malformed(_))),
+            "{attributes}"
+        );
+    }
 }
