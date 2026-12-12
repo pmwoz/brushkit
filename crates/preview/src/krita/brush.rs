@@ -587,6 +587,11 @@ impl<'a> Scan<'a> {
                     _ => SubsetEnd::Failed,
                 };
             }
+            if parameter_depth != 0 {
+                let comment_or_reference =
+                    self.rest.starts_with("<!--") || self.rest.starts_with('%');
+                self.declared.may_declare_any_name |= !comment_or_reference;
+            }
             let end = if self.eat("<!--") {
                 SubsetEnd::InComment
             } else if self.eat("<?") {
@@ -757,8 +762,8 @@ impl<'a> Scan<'a> {
         if matches!(entity, Entity::General | Entity::ExternalParameter) {
             return SubsetEnd::Complete;
         }
-        self.declared.may_declare_any_name = true;
         let Entity::Parameter { text, scanned, .. } = entity else {
+            self.declared.may_declare_any_name = true;
             return SubsetEnd::Complete;
         };
         if parameter_depth >= declarations {

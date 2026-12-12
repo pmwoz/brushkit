@@ -1135,12 +1135,8 @@ fn a_parameter_entity_can_open_two_comments_before_the_root() {
     }
 }
 
-/// Each expected result comes from Qt 5.15.7's `QDomDocument::setContent` on
-/// the same member text, read from a file with namespace processing for the
-/// manifest and without it for meta, as Krita 5 reads them. Qt expands an
-/// entity the document type declares, where brushkit fails.
 #[test]
-fn an_undeclared_entity_reads_as_empty_text_as_qdom_reads_it() {
+fn a_reference_reads_as_empty_only_if_the_name_is_undeclared() {
     let manifest = |md5: &str| manifest_listing_a(&format!(r#"m:md5sum="{md5}""#));
     let meta = |inside: &str| format!("<meta:meta>{inside}</meta:meta>");
     let title = |text: &str| meta(&format!("<dc:title>{text}</dc:title>"));
@@ -1166,6 +1162,17 @@ fn an_undeclared_entity_reads_as_empty_text_as_qdom_reads_it() {
         ("", "a&foo;b", "ab"),
         ("", "a&amp;b", "a&b"),
         (r#"<!DOCTYPE x [<!ENTITY bar "F">]>"#, "a&foo;b", "ab"),
+        (
+            r#"<!DOCTYPE x [<!ENTITY % a "<!-- ok -->"> %a;]>"#,
+            "a&foo;b",
+            "ab",
+        ),
+        (r#"<!DOCTYPE x [<!ENTITY % a " "> %a;]>"#, "a&foo;b", "ab"),
+        (
+            r#"<!DOCTYPE x [<!ENTITY % a "<!--"> %a; ok --> %a; <!ENTITY e 'v'> -->]>"#,
+            "a&foo;b",
+            "ab",
+        ),
     ] {
         for field in fields(prolog, reference) {
             assert_eq!(field.unwrap(), read, "{prolog}{reference}");
@@ -1174,6 +1181,14 @@ fn an_undeclared_entity_reads_as_empty_text_as_qdom_reads_it() {
     for (prolog, reference) in [
         ("", "a&b"),
         (r#"<!DOCTYPE x [<!ENTITY foo "F">]>"#, "a&foo;b"),
+        (
+            r#"<!DOCTYPE x [<!ENTITY % a "<!ENTITY bar 'F'>"> %a;]>"#,
+            "a&foo;b",
+        ),
+        (
+            r#"<!DOCTYPE x [<!ENTITY % a SYSTEM "x.dtd"><!ENTITY % a "<!-- ok -->"> %a;]>"#,
+            "a&foo;b",
+        ),
     ] {
         for field in fields(prolog, reference) {
             assert!(
