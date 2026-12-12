@@ -35,12 +35,41 @@ pub(super) fn attributes(
     let mut values = BTreeMap::new();
     for attribute in attributes {
         let attribute = attribute.map_err(|e| error(what, e))?;
-        let value = attribute
-            .unescape_value_with(&entity)
-            .map_err(|e| error(what, e))?;
-        values.insert(name(attribute.key.as_ref()), value.into_owned());
+        let value = std::str::from_utf8(&attribute.value).map_err(|e| error(what, e))?;
+        values.insert(
+            name(attribute.key.as_ref()),
+            attribute_value(value, what, &entity)?,
+        );
     }
     Ok(values)
+}
+
+/// An attribute value as QDom reads it. QDom joins the UTF-16 units of its
+/// references, so two surrogate references can form one character. A lone
+/// surrogate reads as U+FFFD.
+pub(super) fn attribute_value(
+    value: &str,
+    what: &str,
+    entity: impl Fn(&str) -> Option<&'static str>,
+) -> Result<String, KritaError> {
+    if !value.contains('&') {
+        return Ok(value.to_owned());
+    }
+    let mut parts = value.split('&');
+    let mut units: Vec<u16> = parts.next().unwrap_or_default().encode_utf16().collect();
+    for part in parts {
+        let (name, rest) = part
+            .split_once(';')
+            .ok_or_else(|| malformed(format!("{what}: unterminated reference")))?;
+        let unknown = || malformed(format!("{what}: unknown reference &{name};"));
+        if name.starts_with('#') {
+            units.extend(qt_utf16(char_reference(name).ok_or_else(unknown)?));
+        } else {
+            units.extend(entity(name).ok_or_else(unknown)?.encode_utf16());
+        }
+        units.extend(rest.encode_utf16());
+    }
+    Ok(String::from_utf16_lossy(&units))
 }
 
 pub(super) fn reference(reference: &BytesRef, what: &str) -> Result<u32, KritaError> {

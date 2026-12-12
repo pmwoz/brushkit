@@ -1,8 +1,7 @@
 //! Krita resource bundles, `.bundle`: a zip with a manifest of its resources.
 
 use super::brush::{
-    char_reference, first_bad_reference, is_name, qt_entity, qt_input_after_prolog,
-    qt_reads_after_root, qt_utf16, Declared,
+    first_bad_reference, is_name, qt_entity, qt_input_after_prolog, qt_reads_after_root, Declared,
 };
 use super::kpp::{self, KppPreset, Resource};
 use super::mypaint::{self, MyPaintPreset};
@@ -304,27 +303,6 @@ impl Entities {
         }
     }
 
-    fn attribute_value(&self, value: &str, what: &str) -> Result<String, KritaError> {
-        if !value.contains('&') {
-            return Ok(value.to_owned());
-        }
-        let mut parts = value.split('&');
-        let mut units: Vec<u16> = parts.next().unwrap_or_default().encode_utf16().collect();
-        for part in parts {
-            let (name, rest) = part
-                .split_once(';')
-                .ok_or_else(|| malformed(format!("{what}: unterminated reference")))?;
-            let unknown = || malformed(format!("{what}: unknown reference &{name};"));
-            if name.starts_with('#') {
-                units.extend(qt_utf16(char_reference(name).ok_or_else(unknown)?));
-            } else {
-                units.extend(self.resolve(name).ok_or_else(unknown)?.encode_utf16());
-            }
-            units.extend(rest.encode_utf16());
-        }
-        Ok(String::from_utf16_lossy(&units))
-    }
-
     fn read_text(
         &self,
         event: &Event,
@@ -527,7 +505,9 @@ fn file_entry(
             b"md5sum" => &mut md5,
             _ => continue,
         };
-        *slot = Some(entities.attribute_value(value, MANIFEST)?);
+        *slot = Some(xml::attribute_value(value, MANIFEST, |name| {
+            entities.resolve(name)
+        })?);
     }
     let (Some(path), Some(resource_type), Some(md5)) = (path, resource_type, md5) else {
         return Ok(None);
@@ -566,7 +546,8 @@ fn parse_meta(member: &str) -> Result<BundleMeta, KritaError> {
                             let attribute = attribute.map_err(|e| xml::error(META, e))?;
                             let raw = std::str::from_utf8(&attribute.value)
                                 .map_err(|e| xml::error(META, e))?;
-                            let read = entities.attribute_value(raw, META)?;
+                            let read =
+                                xml::attribute_value(raw, META, |name| entities.resolve(name))?;
                             match attribute.key.as_ref() {
                                 b"meta:name" => name = read,
                                 b"meta:value" => value = read,
