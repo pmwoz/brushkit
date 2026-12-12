@@ -295,11 +295,13 @@ fn parse_preset(xml: &str, version: KppVersion) -> Result<Parts, KritaError> {
         }
         match &event {
             Event::Start(e) | Event::Empty(e) => {
-                if !qt_names(e) {
-                    return Err(malformed("preset XML has an invalid name"));
-                }
                 let element = e.name();
                 let element = element.as_ref();
+                check_name(element)?;
+                for attribute in e.attributes().with_checks(false) {
+                    let attribute = attribute.map_err(|e| xml::error(WHAT, e))?;
+                    check_name(attribute.key.as_ref())?;
+                }
                 if open.is_some() {
                     // Text of a nested element counts toward the open one's.
                 } else if depth == 0 {
@@ -348,10 +350,8 @@ fn parse_preset(xml: &str, version: KppVersion) -> Result<Parts, KritaError> {
                 xml::reference(r, WHAT)?;
             }
             Event::PI(pi) => {
-                let target = pi.target().split(|&b| b == b'?').next();
-                if !target.is_some_and(qt_name) {
-                    return Err(malformed("preset XML has an invalid name"));
-                }
+                let target = pi.target().split(|&b| b == b'?').next().unwrap_or_default();
+                check_name(target)?;
             }
             Event::Eof => break,
             _ => {}
@@ -407,17 +407,12 @@ fn parse_preset(xml: &str, version: KppVersion) -> Result<Parts, KritaError> {
     })
 }
 
-fn qt_names(element: &BytesStart) -> bool {
-    let mut attributes = element.attributes();
-    attributes.with_checks(false);
-    let keys = attributes.flatten().map(|attribute| attribute.key);
-    std::iter::once(element.name())
-        .chain(keys)
-        .all(|name| qt_name(name.as_ref()))
-}
-
-fn qt_name(name: &[u8]) -> bool {
-    std::str::from_utf8(name).is_ok_and(is_name)
+fn check_name(name: &[u8]) -> Result<(), KritaError> {
+    if std::str::from_utf8(name).is_ok_and(is_name) {
+        Ok(())
+    } else {
+        Err(malformed("preset XML has an invalid name"))
+    }
 }
 
 fn brush(text: String, bytes: bool) -> Result<Option<BrushDefinition>, KritaError> {
