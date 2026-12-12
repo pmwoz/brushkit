@@ -848,3 +848,65 @@ fn an_undeclared_entity_reads_as_empty_text_as_qdom_reads_it() {
         assert_eq!(meta.elements["dc:title"], read, "{text:?}");
     }
 }
+
+/// Each expected result comes from Qt 5.15.7's `QDomDocument::setContent` on
+/// the same member text, read from a file with namespace processing for the
+/// manifest and without it for meta, as Krita 5 reads them. QDom reads a
+/// character reference as UTF-16 code units, and a lone one reads as U+FFFD
+/// here.
+#[test]
+fn character_references_read_as_qdom_utf16_units_in_every_field() {
+    let read = |field: &str, text: &str| -> Result<String, KritaError> {
+        let value = |name: &str| if name == field { text } else { "z" };
+        let manifest = format!(
+            r#"<m:manifest xmlns:m="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0"><m:file-entry m:media-type="brushes" m:full-path="brushes/a" m:md5sum="{}"><m:tags><m:tag>{}</m:tag></m:tags></m:file-entry></m:manifest>"#,
+            value("md5sum"),
+            value("tag"),
+        );
+        let meta = format!(
+            r#"<meta:meta><dc:title>{}</dc:title><meta:meta-userdefined meta:name="t" meta:value="{}"/></meta:meta>"#,
+            value("dc:title"),
+            value("meta:value"),
+        );
+        let bytes = bundle_with_xml(manifest.as_bytes(), meta.as_bytes());
+        let bundle = Bundle::open(&bytes)?;
+        let (resource, meta) = (&bundle.resources()[0], bundle.meta());
+        Ok(match field {
+            "md5sum" => resource.md5.clone(),
+            "tag" => resource.tags[0].clone(),
+            "dc:title" => meta.elements["dc:title"].clone(),
+            _ => meta.user_defined[0].1.clone(),
+        })
+    };
+    let fields = ["md5sum", "meta:value", "dc:title", "tag"];
+    for (reference, text) in [
+        ("&#65;", "A"),
+        ("&#x41;", "A"),
+        ("&#0;", "\0"),
+        ("&#xD800;", "\u{fffd}"),
+        ("&#xDFFF;", "\u{fffd}"),
+        ("&#4294967295;", "\u{d7bf}\u{fffd}"),
+        ("&#x1F600;", "\u{1f600}"),
+        ("&#xD83D;&#xDE00;", "\u{1f600}"),
+        ("&amp;#0;&#0;&lt;", "&#0;\0<"),
+    ] {
+        for field in fields {
+            assert_eq!(
+                read(field, &format!("a{reference}b")).unwrap(),
+                format!("a{text}b"),
+                "{field} {reference}"
+            );
+        }
+    }
+    for reference in ["&#4294967296;", "&#x;"] {
+        for field in fields {
+            assert!(
+                matches!(
+                    read(field, &format!("a{reference}b")),
+                    Err(KritaError::Malformed(_))
+                ),
+                "{field} {reference}"
+            );
+        }
+    }
+}
