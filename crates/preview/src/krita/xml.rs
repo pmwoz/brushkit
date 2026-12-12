@@ -44,8 +44,7 @@ pub(super) fn attributes(
     Ok(values)
 }
 
-/// QDom joins the UTF-16 units of adjacent references. Conversion to a Rust
-/// string replaces unpaired surrogates with U+FFFD.
+/// QDom joins the UTF-16 units of adjacent references.
 pub(super) fn attribute_value(
     value: &str,
     what: &str,
