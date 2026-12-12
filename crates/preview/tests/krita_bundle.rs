@@ -747,6 +747,74 @@ fn a_repeated_file_entry_attribute_keeps_its_last_value_as_qdom_reads_it() {
 /// the same member text, read from a file with namespace processing for the
 /// manifest and without it for meta, as Krita 5 reads them.
 #[test]
+fn a_malformed_reference_in_an_unused_attribute_fails_as_qdom_fails_it() {
+    let open = |root: &str, title: &str| {
+        let manifest = format!(
+            r#"<m:manifest xmlns:m="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0"{root}><m:file-entry m:media-type="brushes" m:full-path="brushes/a" m:md5sum="a"/></m:manifest>"#
+        );
+        let meta = format!("<meta:meta><dc:title{title}>xy</dc:title></meta:meta>");
+        Bundle::open(&bundle_with_xml(manifest.as_bytes(), meta.as_bytes()))
+            .map(|b| (b.resources().len(), b.meta().elements["dc:title"].clone()))
+    };
+    let (bad, good) = (r#" x="a&b""#, r#" x="a&amp;b""#);
+    for (root, title) in [(bad, ""), ("", bad)] {
+        assert!(
+            matches!(open(root, title), Err(KritaError::Malformed(_))),
+            "{root:?} {title:?}"
+        );
+    }
+    assert_eq!(open(good, good).unwrap(), (1, "xy".to_string()));
+}
+
+#[test]
+fn an_unused_reference_crossing_a_qt_read_boundary() {
+    let root = r#"<m:manifest xmlns:m="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0""#;
+    let title = "<meta:meta><dc:title";
+    let reads = |manifest: &str, meta: &str| {
+        Bundle::open(&bundle_with_xml(manifest.as_bytes(), meta.as_bytes())).is_ok()
+    };
+    for offset in 1021..=1025 {
+        let attribute = |tag: &str| {
+            let prefix = format!("{tag} x=\"");
+            let width = offset - 1;
+            format!("{prefix:a<width$}&\u{feff}amp;\"")
+        };
+        let expected = (1022..=1024).contains(&offset);
+        assert_eq!(
+            reads(&format!("{}/>", attribute(root)), "<meta:meta/>"),
+            expected,
+            "{offset}"
+        );
+        assert_eq!(
+            reads(
+                &format!("{root}/>"),
+                &format!("{}>xy</dc:title></meta:meta>", attribute(title))
+            ),
+            expected,
+            "{offset}"
+        );
+    }
+}
+
+#[test]
+fn unused_reference_names_depend_on_the_declared_encoding() {
+    let manifest = br#"<m:manifest xmlns:m="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0"/>"#;
+    for (encoding, expected) in [("ISO-8859-1", true), ("UTF-8", false)] {
+        let meta = format!(
+            r#"<?xml version="1.0" encoding="{encoding}"?><meta:meta><dc:title x="&²;">xy</dc:title></meta:meta>"#
+        );
+        assert_eq!(
+            Bundle::open(&bundle_with_xml(manifest, meta.as_bytes())).is_ok(),
+            expected,
+            "{encoding}"
+        );
+    }
+}
+
+/// Each expected result comes from Qt 5.15.7's `QDomDocument::setContent` on
+/// the same member text, read from a file with namespace processing for the
+/// manifest and without it for meta, as Krita 5 reads them.
+#[test]
 fn content_before_a_manifest_or_meta_root_fails_as_qdom_fails_it() {
     let manifest = manifest_listing_a(r#"m:md5sum="a""#);
     let meta = "<meta:meta><dc:title>xy</dc:title></meta:meta>";
