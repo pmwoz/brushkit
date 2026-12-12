@@ -1,6 +1,6 @@
 //! Krita resource bundles, `.bundle`: a zip with a manifest of its resources.
 
-use super::brush::{is_name, qt_reads_after_root};
+use super::brush::{is_name, qt_input_after_prolog, qt_reads_after_root};
 use super::kpp::{self, KppPreset, Resource};
 use super::mypaint::{self, MyPaintPreset};
 use super::xml::{self, attributes, Text};
@@ -276,8 +276,15 @@ fn read_text(zip: &mut Zip, path: &str, limit: usize) -> Result<String, KritaErr
     Ok(text)
 }
 
-/// A member that declares another encoding is not checked, because brushkit
-/// does not decode it as Qt does (#377).
+/// A member that declares another encoding is not checked before or after its
+/// root, because brushkit does not decode it as Qt does (#377).
+fn before_root(member: &str, text: &str, what: &str) -> Result<(), KritaError> {
+    if declares_other_encoding(member.as_bytes()) || qt_input_after_prolog(text).is_some() {
+        return Ok(());
+    }
+    Err(malformed(format!("{what} fails before its root")))
+}
+
 fn after_root(member: &str, text: &str, root_end: u64, what: &str) -> Result<(), KritaError> {
     if declares_other_encoding(member.as_bytes()) {
         return Ok(());
@@ -348,6 +355,7 @@ fn check_markup(event: &Event, before_root: bool, what: &str) -> Result<(), Krit
 /// child in that namespace is an entry, its attributes in that namespace too.
 fn parse_manifest(member: &str) -> Result<Vec<BundleResource>, KritaError> {
     let text = member.strip_prefix('\u{feff}').unwrap_or(member);
+    before_root(member, text, MANIFEST)?;
     let mut reader = NsReader::from_str(text);
     let mut entries: Vec<BundleResource> = Vec::new();
     let mut index = HashMap::new();
@@ -470,6 +478,7 @@ fn file_entry(
 /// before 5 declare no namespaces.
 fn parse_meta(member: &str) -> Result<BundleMeta, KritaError> {
     let text = member.strip_prefix('\u{feff}').unwrap_or(member);
+    before_root(member, text, META)?;
     let mut reader = Reader::from_str(text);
     let mut meta = BundleMeta::default();
     let mut depth = 0usize;
