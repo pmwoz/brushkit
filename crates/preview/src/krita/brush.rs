@@ -400,19 +400,24 @@ impl<'a> Scan<'a> {
             } else if self.eat("<!ATTLIST") {
                 self.markup_declaration(true)
             } else if self.eat("<!ENTITY") {
-                let space = [' ', '\t', '\r', '\n'];
-                let rest = self.rest.trim_start_matches(space);
-                let (parameter, rest) = match rest.strip_prefix('%') {
-                    Some(rest) => (true, rest.trim_start_matches(space)),
-                    None => (false, rest),
-                };
-                let (name, rest) = rest.split_at(name_len(rest));
-                if !name.is_empty() && !parameter {
-                    self.declared_entities.insert(name);
-                } else if !name.is_empty()
-                    && rest.trim_start_matches(space).starts_with(['"', '\''])
-                {
-                    self.internal_parameter_entities.insert(name);
+                let spaced = self.space();
+                let parameter = self.eat("%");
+                if parameter && !(spaced && self.space()) {
+                    return false;
+                }
+                if let Some(name) = self.name() {
+                    if !self.space() && parameter {
+                        return false;
+                    }
+                    let internal = self.rest.starts_with(['"', '\'']);
+                    if !parameter {
+                        self.declared_entities.insert(name);
+                    } else if internal {
+                        self.internal_parameter_entities.insert(name);
+                    }
+                    if internal && !self.quoted().is_some_and(percent_signs_start_references) {
+                        return false;
+                    }
                 }
                 self.markup_declaration(false)
             } else if self.eat("<!ELEMENT") || self.eat("<!NOTATION") {
@@ -427,10 +432,10 @@ impl<'a> Scan<'a> {
     }
 
     /// The quoted values of an attribute list are attribute values. Those of
-    /// the other declarations may hold `<`.
+    /// the other declarations may hold `<`. QDom fails a `%` outside them.
     fn markup_declaration(&mut self, attribute_list: bool) -> bool {
         loop {
-            let Some(i) = self.rest.find(['>', '<', '"', '\'']) else {
+            let Some(i) = self.rest.find(['>', '<', '"', '\'', '%']) else {
                 return false;
             };
             self.rest = &self.rest[i..];
@@ -601,6 +606,15 @@ pub(super) fn first_bad_reference(text: &str) -> Option<usize> {
             }
         })
     })
+}
+
+/// QDom needs each `%` of an entity value to start a parameter entity
+/// reference.
+fn percent_signs_start_references(value: &str) -> bool {
+    value
+        .split('%')
+        .skip(1)
+        .all(|part| part.split_once(';').is_some_and(|(name, _)| is_name(name)))
 }
 
 /// QDom reads a `#` reference only from ASCII digits that fit 32 bits.
