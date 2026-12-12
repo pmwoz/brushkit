@@ -908,6 +908,74 @@ pub(super) mod tests {
         }
     }
 
+    /// Qt 5.15.7 reads `tvip.png` after each internal subset of the first
+    /// list, where a referenced parameter entity declares `e`, and `tip.png`
+    /// after the others.
+    #[test]
+    fn an_entity_a_referenced_parameter_entity_declares_fails_in_a_brush() {
+        let brush = |subset: &str| {
+            brush_both_ways(&format!(
+                r#"<!DOCTYPE x [{subset}]><Brush type="png_brush" filename="t&e;ip.png"/>"#
+            ))
+        };
+        for subset in [
+            r#"<!ENTITY % d "<!ENTITY e 'v'>"> %d;"#,
+            r#"<!ENTITY % d "&#60;!ENTITY &#101; 'v'>"> %d;"#,
+            r#"<!ENTITY % d "<!ENTITY f 'x'><!ENTITY e 'v'>"> %d;"#,
+            r#"<!ENTITY % d "<!ENTITY&#10;e &#39;v&#39;>"> %d;"#,
+            r#"<!ENTITY % d "<!ENTITY e 'v'>"><!ENTITY % d "<!ENTITY f 'v'>"> %d;"#,
+            r#"<!ENTITY % b "<!ENTITY e 'v'>"><!ENTITY % d "&#37;b;"> %d;"#,
+            r#"<!ENTITY % d "<!ENTITY e 'v'>"><!ENTITY % a "<?p"> %a; %d; <?p?> %d;"#,
+        ] {
+            assert!(
+                matches!(brush(subset), Err(KritaError::Malformed(_))),
+                "{subset}"
+            );
+        }
+        for subset in [
+            r#"<!ENTITY % d "<!ENTITY e 'v'>">"#,
+            r#"<!ENTITY % d "<!ENTITY f 'v'>"><!ENTITY % d "<!ENTITY e 'v'>"> %d;"#,
+            r#"<!ENTITY % d "<!ENTITY f '&#38;#60;!ENTITY e x>'>"> %d;"#,
+            r#"<!ENTITY % d "<!--&#37;b;-->"><!ENTITY % b "<!ENTITY e 'v'>"> %d;"#,
+            r#"<!ENTITY % d "%b;"><!ENTITY % b "<!ENTITY e 'v'>"> %d;"#,
+            r#"<!ENTITY % d "<!ENTITY &#37; c ''>"> %d; <!ENTITY % c "<!ENTITY e 'v'>"> %c;"#,
+            r#"<!ENTITY d "foo"><!ENTITY % d "<!ENTITY e 'v'>"> %d;"#,
+            r#"<!ENTITY % e "<!ENTITY e 'v'>"> %e;"#,
+            r#"<!ENTITY % d "<!ENTITY e 'v'>"><!ENTITY % a "<?p"> %a; %d; <?p?>"#,
+            r#"<!ENTITY % d "<!ENTITY e 'v'>"><!ENTITY % a "<?p"> %a; <?p?> %a; %d; <?p?>"#,
+        ] {
+            match brush(subset) {
+                Ok(BrushDefinition {
+                    tip: Tip::File { file_name, .. },
+                    ..
+                }) => assert_eq!(file_name, "tip.png", "{subset}"),
+                other => panic!("{subset}: {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn only_a_valid_instruction_can_end_outside_a_parameter_entity() {
+        for (start, reads) in [
+            ("<?xml", false),
+            ("<?xml ", false),
+            ("<?XML", false),
+            ("<?", false),
+            ("<?p<", false),
+            ("<?1", false),
+            ("<?p", true),
+            ("<?p ", true),
+            ("<?p test", true),
+            ("<?xmlfoo", true),
+        ] {
+            let subset = format!(r#"<!ENTITY % a "{start}"> %a; ?>"#);
+            let preset = read_itxt_preset(&format!("<!DOCTYPE Preset [{subset}]>"), "");
+            let brush = brush_both_ways(&format!("<!DOCTYPE x [{subset}]>{TIP}"));
+            assert_eq!(preset.is_ok(), reads, "{subset}");
+            assert_eq!(brush.is_ok(), reads, "{subset}");
+        }
+    }
+
     /// The zTXt text is Latin-1, so each byte past ASCII doubles in UTF-8.
     #[test]
     fn a_brush_over_the_limit_once_decoded_reads_as_no_brush() {
@@ -1205,6 +1273,48 @@ pub(super) mod tests {
             r#"<!DOCTYPE Preset SYSTEM "a>b">"#,
         ] {
             assert_eq!(read(prolog).unwrap().name, "P", "{prolog:?}");
+        }
+    }
+
+    /// Qt 5.15.7's `QDomDocument::setContent` fails the preset after each
+    /// internal subset of the first list and reads it after the others, once
+    /// `QImageReader::text` returns them.
+    #[test]
+    fn a_percent_sign_in_the_internal_subset_fails_where_qdom_fails_it() {
+        let read = |subset: &str| read_itxt_preset(&format!("<!DOCTYPE Preset [{subset}]>"), "");
+        for subset in [
+            r#"<!ENTITY %n; "v">"#,
+            r#"<!ENTITY %d "v">"#,
+            r#"<!ENTITY% d "v">"#,
+            r#"<!ENTITY % d; "v">"#,
+            r#"<!ENTITY % "v">"#,
+            r#"<!ENTITY % 1d "v">"#,
+            r#"<!ENTITY % ; "v">"#,
+            "<!ENTITY % >",
+            r#"<!ENTITY % a "<!ENTITY % b 'x'>">"#,
+            r#"<!ENTITY e "20%">"#,
+            "<!ENTITY e '%a'>",
+            "<!ATTLIST Preset x %d; #IMPLIED>",
+            "<!ELEMENT Preset (%a;)>",
+        ] {
+            assert!(
+                matches!(read(subset), Err(KritaError::Malformed(_))),
+                "{subset:?}"
+            );
+        }
+        for subset in [
+            "<!-- % --><?pi 50%?>",
+            r#"<!ATTLIST Preset x CDATA "50%">"#,
+            r#"<!ENTITY e SYSTEM "a%20b">"#,
+            r#"<!ENTITY e PUBLIC "p%" "s%">"#,
+            r#"<!ENTITY % a "&#37;">"#,
+            r#"<!ENTITY % a "v"><!ENTITY b "%a;">"#,
+            r#"<!ENTITY b "%unknown;">"#,
+            r#"<!ENTITY % d "<!ENTITY e 'v'>"> %d;"#,
+            r#"<!ENTITY % a "<?p"> %a; <!ENTITY b "50%"> <?p?>"#,
+            "<!ENTITY\n%\td \"v\">",
+        ] {
+            assert_eq!(read(subset).unwrap().name, "P", "{subset:?}");
         }
     }
 
