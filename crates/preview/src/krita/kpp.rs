@@ -2,14 +2,15 @@
 //! chunks carry the preset.
 
 use super::brush::{
-    qt_entity, qt_input_after_prolog, qt_reads_after_root, read_brush, BrushDefinition, Tip,
+    is_name, qt_entity, qt_input_after_prolog, qt_reads_after_root, read_brush, BrushDefinition,
+    Tip,
 };
 use super::xml::{self, attributes, Text};
 use super::{malformed, png_text, too_large, KritaError};
 use base64::alphabet::STANDARD;
 use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
 use base64::Engine;
-use quick_xml::events::Event;
+use quick_xml::events::{BytesStart, Event};
 use quick_xml::Reader;
 use std::borrow::Cow;
 use std::collections::BTreeMap;
@@ -291,6 +292,9 @@ fn parse_preset(xml: &str, version: KppVersion) -> Result<Parts, KritaError> {
         }
         match &event {
             Event::Start(e) | Event::Empty(e) => {
+                if !qt_names(e) {
+                    return Err(malformed("preset XML has an invalid name"));
+                }
                 let element = e.name();
                 let element = element.as_ref();
                 if open.is_some() {
@@ -344,6 +348,12 @@ fn parse_preset(xml: &str, version: KppVersion) -> Result<Parts, KritaError> {
             Event::GeneralRef(r) => {
                 xml::reference(r, WHAT)?;
             }
+            Event::PI(pi) => {
+                let target = pi.target().split(|&b| b == b'?').next();
+                if !target.is_some_and(qt_name) {
+                    return Err(malformed("preset XML has an invalid name"));
+                }
+            }
             Event::Eof => break,
             _ => {}
         }
@@ -396,6 +406,19 @@ fn parse_preset(xml: &str, version: KppVersion) -> Result<Parts, KritaError> {
         brush: brush_definition.and_then(|(text, bytes)| brush(text, bytes).ok().flatten()),
         resources,
     })
+}
+
+fn qt_names(element: &BytesStart) -> bool {
+    let mut attributes = element.attributes();
+    attributes.with_checks(false);
+    let keys = attributes.flatten().map(|attribute| attribute.key);
+    std::iter::once(element.name())
+        .chain(keys)
+        .all(|name| qt_name(name.as_ref()))
+}
+
+fn qt_name(name: &[u8]) -> bool {
+    std::str::from_utf8(name).is_ok_and(is_name)
 }
 
 fn brush(text: String, bytes: bool) -> Result<Option<BrushDefinition>, KritaError> {
@@ -1251,6 +1274,7 @@ pub(super) mod tests {
                 format!("<?{name}?>{root}/>"),
                 format!("{root}/><?{name}?>"),
                 format!("{root}><?{name} data?></Preset>"),
+                format!("{root}><?{name}?foo?></Preset>"),
                 format!(r#"<{name} name="P" paintopid="paintbrush"/>"#),
                 format!("{root}><{name}/></Preset>"),
                 format!(r#"{root} {name}="1"/>"#),

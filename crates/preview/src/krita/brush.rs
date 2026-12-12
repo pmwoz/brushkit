@@ -148,7 +148,7 @@ pub(super) struct Declared<'a> {
 /// for an entity the internal subset cannot declare. `None` for a name QDom
 /// fails on and for an entity the internal subset may declare.
 pub(super) fn qt_entity(name: &str, declared: &Declared) -> Option<&'static str> {
-    if name.is_empty() || name_len(name) < name.len() {
+    if !is_name(name) {
         return None;
     }
     match resolve_predefined_entity(name) {
@@ -588,12 +588,16 @@ fn name_len(text: &str) -> usize {
         .map_or(text.len(), |(i, _)| i)
 }
 
+pub(super) fn is_name(text: &str) -> bool {
+    !text.is_empty() && name_len(text) == text.len()
+}
+
 fn first_bad_reference(text: &str) -> Option<usize> {
     text.match_indices('&').map(|(i, _)| i).find(|&i| {
         !text[i + 1..].split_once(';').is_some_and(|(reference, _)| {
             match reference.starts_with('#') {
                 true => char_reference(reference).is_some(),
-                false => !reference.is_empty() && name_len(reference) == reference.len(),
+                false => is_name(reference),
             }
         })
     })
