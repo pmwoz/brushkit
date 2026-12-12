@@ -778,3 +778,66 @@ fn content_before_a_manifest_or_meta_root_fails_as_qdom_fails_it() {
         }
     }
 }
+
+/// Each expected result comes from Qt 5.15.7's `QDomDocument::setContent` on
+/// the same member text, read from a file with namespace processing for the
+/// manifest and without it for meta, as Krita 5 reads them. Qt expands an
+/// entity the document type declares, where brushkit fails.
+#[test]
+fn an_undeclared_entity_reads_as_empty_text_as_qdom_reads_it() {
+    let manifest = |md5: &str| manifest_listing_a(&format!(r#"m:md5sum="{md5}""#));
+    let meta = |inside: &str| format!("<meta:meta>{inside}</meta:meta>");
+    let title = |text: &str| meta(&format!("<dc:title>{text}</dc:title>"));
+    let (plain_manifest, plain_meta) = (manifest("a"), title("xy"));
+    let open = |manifest: &str, meta: &str| {
+        Bundle::open(&bundle_with_xml(manifest.as_bytes(), meta.as_bytes())).map(|b| {
+            let md5: Vec<_> = b.resources().iter().map(|r| r.md5.clone()).collect();
+            (md5.concat(), b.meta().clone())
+        })
+    };
+    // The md5, the title and the user-defined value each read from
+    // `reference` after `prolog`.
+    let fields = |prolog: &str, reference: &str| {
+        let user_defined =
+            format!(r#"<meta:meta-userdefined meta:name="t" meta:value="{reference}"/>"#);
+        [
+            open(&format!("{prolog}{}", manifest(reference)), &plain_meta).map(|(md5, _)| md5),
+            open(&plain_manifest, &format!("{prolog}{}", title(reference)))
+                .map(|(_, meta)| meta.elements["dc:title"].clone()),
+            open(&plain_manifest, &format!("{prolog}{}", meta(&user_defined)))
+                .map(|(_, meta)| meta.user_defined[0].1.clone()),
+        ]
+    };
+    for (prolog, reference, read) in [
+        ("", "a&foo;b", "ab"),
+        ("", "a&amp;b", "a&b"),
+        (r#"<!DOCTYPE x [<!ENTITY bar "F">]>"#, "a&foo;b", "ab"),
+    ] {
+        for field in fields(prolog, reference) {
+            assert_eq!(field.unwrap(), read, "{prolog}{reference}");
+        }
+    }
+    for (prolog, reference) in [
+        ("", "a&b"),
+        (r#"<!DOCTYPE x [<!ENTITY foo "F">]>"#, "a&foo;b"),
+    ] {
+        for field in fields(prolog, reference) {
+            assert!(
+                matches!(field, Err(KritaError::Malformed(_))),
+                "{prolog}{reference}"
+            );
+        }
+    }
+    let repeated =
+        meta(r#"<meta:meta-userdefined meta:name="&foo;" meta:name="c" meta:value="v"/>"#);
+    assert_eq!(
+        open(&plain_manifest, &repeated).unwrap().1.user_defined,
+        [("c".to_string(), "v".to_string())]
+    );
+    // QDom ends a text node at the reference and drops one of only
+    // whitespace.
+    for (text, read) in [("x&foo; ", "x"), (" &foo;y", "y"), ("x &foo; y", "x  y")] {
+        let meta = open(&plain_manifest, &title(text)).unwrap().1;
+        assert_eq!(meta.elements["dc:title"], read, "{text:?}");
+    }
+}
