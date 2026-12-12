@@ -827,6 +827,55 @@ fn a_file_entry_resolves_attributes_in_order() {
 /// the same manifest, read from a file with namespace processing, as Krita 5
 /// reads it.
 #[test]
+fn a_character_reference_in_a_namespace_declaration_names_manifest_elements() {
+    let ns = "urn:oasis:names:tc:opendocument:xmlns:manifest:1.0";
+    let encoded = ns.replacen(':', "&#58;", 1);
+    let foreign = ns.replacen(':', "&#59;", 1);
+    let fields = r#"m:media-type="brushes" m:full-path="brushes/a" m:md5sum="a""#;
+    let open = |manifest: &str| {
+        let meta = b"<meta:meta><dc:title>xy</dc:title></meta:meta>";
+        Bundle::open(&bundle_with_xml(manifest.as_bytes(), meta)).map(|b| b.resources().to_vec())
+    };
+    let expected = [BundleResource {
+        resource_type: "brushes".into(),
+        path: "brushes/a".into(),
+        md5: "a".into(),
+        tags: Vec::new(),
+    }];
+    for manifest in [
+        format!(r#"<m:manifest xmlns:m="{encoded}"><m:file-entry {fields}/></m:manifest>"#),
+        format!(
+            r#"<m:manifest xmlns:m="{ns}"><n:file-entry xmlns:n="{encoded}" n:media-type="brushes" n:full-path="brushes/a" n:md5sum="a"/></m:manifest>"#
+        ),
+        format!(r#"<manifest xmlns:m="{ns}" xmlns="{encoded}"><file-entry {fields}/></manifest>"#),
+        format!(
+            r#"<m:manifest xmlns:m="{ns}"><file-entry xmlns="{encoded}" {fields}/></m:manifest>"#
+        ),
+        format!(
+            r#"<m:manifest xmlns:m="{ns}"><n:file-entry {fields} xmlns:n="{encoded}"/></m:manifest>"#
+        ),
+    ] {
+        assert_eq!(open(&manifest).unwrap(), expected, "{manifest}");
+    }
+    for manifest in [
+        format!(
+            r#"<m:manifest xmlns:m="{encoded}"><m:file-entry {fields} xmlns:m="x"/></m:manifest>"#
+        ),
+        format!(
+            r#"<m:manifest xmlns:m="{ns}"><n:file-entry xmlns:n="{foreign}" {fields}/></m:manifest>"#
+        ),
+    ] {
+        assert!(open(&manifest).unwrap().is_empty(), "{manifest}");
+    }
+    let manifest =
+        format!(r#"<m:manifest xmlns:m="{foreign}"><m:file-entry {fields}/></m:manifest>"#);
+    assert!(matches!(open(&manifest), Err(KritaError::Malformed(_))));
+}
+
+/// Each expected result comes from Qt 5.15.7's `QDomDocument::setContent` on
+/// the same manifest, read from a file with namespace processing, as Krita 5
+/// reads it.
+#[test]
 fn a_repeated_file_entry_attribute_keeps_its_last_value_as_qdom_reads_it() {
     let open = |attributes: &str| {
         let manifest = manifest_listing_a(attributes);
