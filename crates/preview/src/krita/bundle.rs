@@ -11,7 +11,6 @@ use crate::procreate::{Zip, ZipReadError, MAX_ENTRY_BYTES};
 use quick_xml::escape::resolve_predefined_entity;
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::name::{Prefix, PrefixDeclaration};
-use quick_xml::reader::NsReader;
 use quick_xml::Reader;
 use std::char::REPLACEMENT_CHARACTER;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -491,7 +490,7 @@ fn check_markup(
 /// child in that namespace is an entry, its attributes in that namespace too.
 fn parse_manifest(member: &str) -> Result<Vec<BundleResource>, KritaError> {
     let (text, entities) = Entities::before_root(member, MANIFEST)?;
-    let mut reader = NsReader::from_str(text);
+    let mut reader = Reader::from_str(text);
     let mut entries: Vec<BundleResource> = Vec::new();
     let mut index = HashMap::new();
     let mut depth = 0usize;

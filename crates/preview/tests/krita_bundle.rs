@@ -885,6 +885,54 @@ fn a_character_reference_in_a_namespace_declaration_names_manifest_elements() {
     assert!(matches!(open(&manifest), Err(KritaError::Malformed(_))));
 }
 
+#[test]
+fn declarations_of_reserved_prefixes_read_as_qdom_reads_them() {
+    let ns = "urn:oasis:names:tc:opendocument:xmlns:manifest:1.0";
+    let fields = r#"m:media-type="brushes" m:full-path="brushes/a" m:md5sum="a""#;
+    let root = format!(
+        r#"<m:manifest xmlns:m="{ns}" xmlns:xml="x"><m:file-entry {fields}/></m:manifest>"#
+    );
+    let entry = format!(
+        r#"<m:manifest xmlns:m="{ns}"><m:file-entry xmlns:xmlns="x" {fields}/></m:manifest>"#
+    );
+    let open = |manifest: &str| {
+        let bytes = zip_with(&[
+            ("META-INF/manifest.xml", manifest.as_bytes()),
+            (
+                "meta.xml",
+                b"<meta:meta><dc:title>xy</dc:title></meta:meta>",
+            ),
+            ("brushes/a", b"x"),
+        ]);
+        Bundle::open(&bytes).map(|b| b.resources().to_vec())
+    };
+    for manifest in [&root, &entry] {
+        assert_eq!(
+            open(manifest).unwrap(),
+            [BundleResource {
+                resource_type: "brushes".into(),
+                path: "brushes/a".into(),
+                md5: "a".into(),
+                tags: Vec::new(),
+            }],
+            "{manifest}"
+        );
+    }
+    let foreign = root.replace("m:md5sum", "xml:md5sum");
+    assert!(open(&foreign).unwrap().is_empty());
+    for manifest in [
+        root.replace(ns, "urn:other"),
+        root.replacen("xmlns:m=", "xmlns:w=", 1),
+        entry.replace(r#"m:md5sum="a""#, r#"m:md5sum="a&x""#),
+        root.replace(r#"xmlns:xml="x""#, r#"xmlns:xml="&a""#),
+    ] {
+        assert!(
+            matches!(open(&manifest), Err(KritaError::Malformed(_))),
+            "{manifest}"
+        );
+    }
+}
+
 /// Each expected result comes from Qt 5.15.7's `QDomDocument::setContent` on
 /// the same manifest, read from a file with namespace processing, as Krita 5
 /// reads it.
