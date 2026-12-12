@@ -1009,6 +1009,94 @@ pub(super) mod tests {
         }
     }
 
+    #[test]
+    fn markup_from_a_parameter_entity_reads_as_qt_reads_it() {
+        let preset = |subset: &str| read_itxt_preset(&format!("<!DOCTYPE Preset [{subset}]>"), "");
+        for subset in [
+            r#"<!ENTITY % d "v">%d;"#,
+            r#"<!ENTITY % d "]<!ENTITY e 'v'>"> %d;"#,
+            r#"<!ENTITY % d "<!ENTITY e '&#37;'>"> %d;"#,
+            r#"<!ENTITY % d '&#37;'> %d;"#,
+            r#"<!ENTITY % a "<?xml?>"> %a;"#,
+            r#"<!ENTITY % a "<!--"> %a;"#,
+            r#"<!ENTITY % a "<!--a--b"> %a; -->"#,
+            r#"<!ENTITY % a "<!--a--"> %a; >"#,
+            r#"<!ENTITY % c "<!ENTITY e 'v'>"><!ENTITY % b "&#37;c;"><!ENTITY % d "&#37;b;"> %d;"#,
+            r#"<!ENTITY % c "<!ENTITY f 'v'>"><!ENTITY % b "&#37;c;"><!ENTITY % d "&#37;b;"> %b; %d;"#,
+        ] {
+            assert!(
+                matches!(preset(subset), Err(KritaError::Malformed(_))),
+                "{subset}"
+            );
+            let brush = brush_both_ways(&format!("<!DOCTYPE x [{subset}]>{TIP}"));
+            assert!(matches!(brush, Err(KritaError::Malformed(_))), "{subset}");
+        }
+
+        let brush = |subset: &str| {
+            assert_eq!(preset(subset).unwrap().name, "P", "{subset}");
+            brush_both_ways(&format!(
+                r#"<!DOCTYPE x [{subset}]><Brush type="png_brush" filename="t&e;ip.png"/>"#
+            ))
+        };
+        for subset in [
+            r#"<!ENTITY % a "&#37;"><!ENTITY b "%a;a;x;">"#,
+            r#"<!ENTITY % a "&#37;b;"><!ENTITY % b "&#37;"><!ENTITY f "%a;a;a;foo;">"#,
+            r#"<!ENTITY % a "'"><!ENTITY % d "<!ENTITY f '%a;'>"> %d;"#,
+            r#"<!ENTITY % a "&#39;"><!ENTITY % d "<!ENTITY f '%a;'>"> %d;"#,
+            r#"<!ENTITY % a '"'><!ENTITY % d '<!ENTITY f "%a;">'> %d;"#,
+            r#"<!ENTITY % a "&#34;"><!ENTITY % d '<!ENTITY f "%a;">'> %d;"#,
+            r#"<!ENTITY % d ""> %d;"#,
+            r#"<!ENTITY % a "<?xmlfoo?>"> %a;"#,
+            r#"<!ENTITY % a "<!--"> %a; <!ENTITY e 'v'> -->"#,
+            r#"<!ENTITY % a "<!--"> %a; ok --> %a; <!ENTITY e 'v'> -->"#,
+            r#"<!ENTITY % a "<!--"><!ENTITY % b "<!ENTITY e 'v'>"> %a; %b; -->"#,
+            r#"<!ENTITY % a "<!--"><!ENTITY % b "&#37;a;"> %b; <!ENTITY e 'v'> -->"#,
+            r#"<!ENTITY % a "<!--"><!ENTITY % d "&#37;a; <!ENTITY e 'v'> -->"> %d;"#,
+            r#"<!ENTITY % a "<?p"><!ENTITY % d "&#37;a; <!ENTITY e 'v'> ?>"> %d;"#,
+            r#"<!ENTITY % c ""><!ENTITY % b "&#37;c;"><!ENTITY % d "&#37;b;"> %d;"#,
+            r#"<!ENTITY % b "&#37;c;"><!ENTITY % d "&#37;b;"> %d;"#,
+        ] {
+            match brush(subset) {
+                Ok(BrushDefinition {
+                    tip: Tip::File { file_name, .. },
+                    ..
+                }) => {
+                    assert_eq!(file_name, "tip.png", "{subset}")
+                }
+                other => panic!("{subset}: {other:?}"),
+            }
+        }
+
+        // Qt 5.15.7 reads tvip.png here. Under #311 the reference to
+        // the declared entity e fails.
+        for subset in [
+            r#"<!ENTITY % a "&#37;"><!ENTITY % d "<!ENTITY %a;a;x;e 'v'>"> %d;"#,
+            r#"<!ENTITY % a "<!--"> %a; ok --> <!ENTITY e 'v'>"#,
+            r#"<!ENTITY % a "<!--"> %a; <!--> <!ENTITY e 'v'>"#,
+            r#"<!ENTITY % a "<!--"><!ENTITY % b "<?p"> %a; %b; --> <!ENTITY e 'v'>"#,
+            r#"<!ENTITY % c "<!ENTITY e 'v'>"><!ENTITY % b "&#37;c;"> %b;"#,
+        ] {
+            assert!(
+                matches!(brush(subset), Err(KritaError::Malformed(_))),
+                "{subset}"
+            );
+        }
+    }
+
+    #[test]
+    fn nested_parameter_substitutions_share_one_limit_per_document() {
+        let block = format!("<!--{}-->", "x".repeat((1 << 20) - 8));
+        let brush = |copies: usize| {
+            brush_both_ways(&format!(
+                r#"<!DOCTYPE x [<!ENTITY % a "{block}"><!ENTITY % b "{}&#37;a;"> %b;]>{TIP}"#,
+                "%a;".repeat(copies)
+            ))
+        };
+        let half = MAX_PRESET_XML_BYTES / 2 / block.len();
+        assert!(brush(half - 1).is_ok());
+        assert!(matches!(brush(half), Err(KritaError::Malformed(_))));
+    }
+
     /// The zTXt text is Latin-1, so each byte past ASCII doubles in UTF-8.
     #[test]
     fn a_brush_over_the_limit_once_decoded_reads_as_no_brush() {
@@ -1332,11 +1420,15 @@ pub(super) mod tests {
             "<!ENTITY e '%a'>",
             r#"<!ENTITY % a "&#37;"><!ENTITY b "%a;">"#,
             r#"<!ENTITY % a "&#37;"><!ENTITY b "%a;1;">"#,
+            r#"<!ENTITY % a "&#37;"><!ENTITY b "%a;%x;y;">"#,
             r#"<!ENTITY % a "&#37;c;"><!ENTITY % c "&#37;"><!ENTITY b "%a;">"#,
             r#"<!ENTITY % a "&#37;c"><!ENTITY b "%a;">"#,
             r#"<!ENTITY % a "&#37;"><!ENTITY % a "v"><!ENTITY b "%a;">"#,
             r#"<!ENTITY % a "&#37;"><!ENTITY % b "%a;">"#,
             r#"<!ENTITY % a "<!-- &#37; -->"> %a; <!ENTITY b "%a;">"#,
+            r#"<!ENTITY % a "&#37;b;"><!ENTITY % b "&#37;a;"> %a;"#,
+            r#"<!ENTITY % a ""><!ENTITY % b ""><!ENTITY % c ""><!--ok-->"#,
+            r#"<!ENTITY % a "<!-- -->"> %a; <!ENTITY % b ""><!ENTITY % c "&#37;a;">%a;"#,
             "<!ATTLIST Preset x %d; #IMPLIED>",
             "<!ELEMENT Preset (%a;)>",
         ] {
@@ -1360,6 +1452,11 @@ pub(super) mod tests {
             r#"<!ENTITY a "&#37;"><!ENTITY b "%a;">"#,
             r#"<!ENTITY b "%a;"><!ENTITY % a "&#37;">"#,
             r#"<!ENTITY % a "<!-- &#37; -->"> %a;"#,
+            r#"<!ENTITY % a ""><!ENTITY % b ""><!ENTITY % c "">"#,
+            r#"<!ENTITY % a ""><!ENTITY % b ""><!ENTITY % a ""><!--ok-->"#,
+            r#"<!ENTITY % a ""><!ENTITY % b ""><!ENTITY % c SYSTEM "none.dtd"><!--ok-->"#,
+            r#"<!ENTITY % c " "><!ENTITY % b "&#37;c;"><!ENTITY % d "&#37;b;"> %d;"#,
+            r#"<!ENTITY % c "&#37;n;"><!ENTITY % b "&#37;c;"><!ENTITY % d "&#37;b;"> %d;"#,
             r#"<!ENTITY b "%unknown;">"#,
             r#"<!ENTITY % d "<!ENTITY e 'v'>"> %d;"#,
             r#"<!ENTITY % a "<?p"> %a; <!ENTITY b "50%"> <?p?>"#,

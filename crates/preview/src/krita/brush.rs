@@ -114,16 +114,14 @@ pub enum MaskFalloff {
 }
 
 const WHAT: &str = "brush_definition";
-const PARAMETER_DEPTH: u8 = 2;
+const QT_DTD_LIMIT: u8 = 2;
 
 /// Reads a `brush_definition` as Krita 5's Qt 5 does: `QDomDocument::setContent`,
 /// then the document's first child element named `Brush` and, for an auto
 /// tip, that element's first child element named `MaskGenerator`. QDom keeps
 /// the elements it made before an error, so a brush whose root opened as
 /// `<Brush>` reads up to the first error, and `None` means Krita finds no
-/// brush. The internal subset scan follows parameter entities to find names
-/// without checking the full grammar of declarations. A reference it reads
-/// to a declared general entity fails.
+/// brush.
 pub(super) fn read_brush(text: &str) -> Result<Option<BrushDefinition>, KritaError> {
     let mut s = Scan::new(text);
     if !(s.prolog() && s.eat("<")) {
@@ -141,6 +139,7 @@ pub(super) fn qt_input_after_prolog(text: &str) -> Option<(&str, Declared)> {
 pub(super) struct Declared {
     names: BTreeMap<String, Entity>,
     may_declare_any_name: bool,
+    internal_parameters: u8,
     parameter_bytes: usize,
 }
 
@@ -150,15 +149,24 @@ enum Entity {
     Parameter {
         text: Rc<str>,
         has_percent: bool,
-        scanned: Option<(usize, u8, bool)>,
+        scanned: Option<ParameterScan>,
     },
     UnsupportedParameter,
 }
 
+struct ParameterScan {
+    declarations: u8,
+    depth: u8,
+    end: SubsetEnd,
+}
+
+#[derive(Clone, Copy)]
 enum SubsetEnd {
     Closed,
+    Complete,
+    InComment,
     InInstruction,
-    Stopped,
+    Failed,
 }
 
 enum InstructionError {
@@ -175,39 +183,91 @@ impl Declared {
     /// another reference that ends in the enclosing value. A percent from
     /// `&#37;` takes effect only when the declared entity is used.
     fn entity_value<'a>(&mut self, value: &'a str, parameter: bool) -> Option<Cow<'a, str>> {
-        let mut current = Cow::Borrowed(value);
-        for depth in 0..=PARAMETER_DEPTH {
-            if !current.contains('%') {
-                return Some(current);
-            }
-            let mut chunks = current.split('%');
-            let mut result = chunks.next()?.to_string();
-            for part in chunks {
-                let (name, rest) = part.split_once(';').filter(|(name, _)| is_name(name))?;
-                let replacement = match self.names.get(name) {
-                    Some(Entity::Parameter { text, .. })
-                        if depth == PARAMETER_DEPTH && !text.is_empty() =>
-                    {
-                        return None;
-                    }
-                    Some(Entity::Parameter {
-                        text, has_percent, ..
-                    }) if parameter || *has_percent => text.as_ref(),
-                    _ => "",
-                };
-                if replacement.len() > MAX_PRESET_XML_BYTES - self.parameter_bytes
-                    || result.len() + replacement.len() + rest.len() > MAX_PRESET_XML_BYTES
-                {
-                    return None;
-                }
-                self.parameter_bytes += replacement.len();
-                result.push_str(replacement);
-                result.push_str(rest);
-            }
-            current = Cow::Owned(result);
+        if !value.contains('%') {
+            return Some(Cow::Borrowed(value));
         }
-        Some(current)
+        let mut pending = vec![value];
+        let mut result = String::new();
+        while let Some(input) = pending.pop() {
+            let reference = input.split_once('%');
+            if parameter {
+                let literal = reference.map_or(input, |(part, _)| part);
+                append_literal(
+                    &mut result,
+                    literal,
+                    !pending.is_empty(),
+                    &mut self.parameter_bytes,
+                )?;
+            }
+            let Some((_, rest)) = reference else {
+                continue;
+            };
+            let name = parameter_name(rest, &mut pending)?;
+            let Some(Entity::Parameter {
+                text, has_percent, ..
+            }) = self.names.get(name.as_ref())
+            else {
+                continue;
+            };
+            if text.is_empty() || (!parameter && !has_percent) {
+                continue;
+            }
+            if pending.len() > usize::from(self.internal_parameters)
+                || text.len() > MAX_PRESET_XML_BYTES - self.parameter_bytes
+            {
+                return None;
+            }
+            self.parameter_bytes += text.len();
+            pending.push(text);
+        }
+        Some(Cow::Owned(result))
     }
+}
+
+fn parameter_name<'a>(mut text: &'a str, pending: &mut Vec<&'a str>) -> Option<Cow<'a, str>> {
+    let mut name = Cow::Borrowed("");
+    loop {
+        let end = text.split_once(';');
+        let part = end.map_or(text, |(part, _)| part);
+        if part.len() > MAX_PRESET_XML_BYTES - name.len() {
+            return None;
+        }
+        if name.is_empty() {
+            name = Cow::Borrowed(part);
+        } else {
+            name.to_mut().push_str(part);
+        }
+        if let Some((_, rest)) = end {
+            pending.push(rest);
+            return is_name(&name).then_some(name);
+        }
+        text = pending.pop()?;
+    }
+}
+
+/// Qt escapes quotes contributed by a parameter so they cannot delimit a value.
+fn append_literal(result: &mut String, text: &str, inserted: bool, used: &mut usize) -> Option<()> {
+    if text.len() > MAX_PRESET_XML_BYTES - result.len() {
+        return None;
+    }
+    let mut start = 0;
+    if inserted {
+        let mut room = MAX_PRESET_XML_BYTES - result.len() - text.len();
+        for (i, quote) in text.match_indices(['"', '\'']) {
+            let escaped = if quote == "'" { "&apos;" } else { "&quot;" };
+            let extra = escaped.len() - quote.len();
+            room = room.checked_sub(extra)?;
+            if extra > MAX_PRESET_XML_BYTES - *used {
+                return None;
+            }
+            *used += extra;
+            result.push_str(&text[start..i]);
+            result.push_str(escaped);
+            start = i + quote.len();
+        }
+    }
+    result.push_str(&text[start..]);
+    Some(())
 }
 
 /// The text QDom reads for `&name;`: a predefined entity's, or empty text
@@ -436,42 +496,61 @@ impl<'a> Scan<'a> {
         self.eat(">")
     }
 
+    /// Qt 5.15.7 checks its DTD limit when markup starts. It accepts a
+    /// third internal parameter declaration, then rejects even a comment.
+    /// A `]` from a replacement fails here even where Qt closes the type (#308).
     fn subset(&mut self, parameter_depth: u8) -> SubsetEnd {
         loop {
             self.space();
-            if self.eat("]") {
-                return SubsetEnd::Closed;
+            if self.rest.is_empty() {
+                return SubsetEnd::Complete;
             }
-            let read = if self.eat("<!--") {
-                self.comment()
+            if self.declared.internal_parameters > QT_DTD_LIMIT && self.rest.starts_with('<') {
+                return SubsetEnd::Failed;
+            }
+            if self.eat("]") {
+                return match parameter_depth {
+                    0 => SubsetEnd::Closed,
+                    _ => SubsetEnd::Failed,
+                };
+            }
+            let end = if self.eat("<!--") {
+                SubsetEnd::InComment
             } else if self.eat("<?") {
                 match self.instruction(false) {
-                    Ok(()) => true,
-                    Err(InstructionError::Invalid) => false,
+                    Ok(()) => SubsetEnd::Complete,
+                    Err(InstructionError::Invalid) => SubsetEnd::Failed,
                     Err(InstructionError::Unclosed) => return SubsetEnd::InInstruction,
                 }
             } else if self.eat("%") {
-                let Some(name) = self.name().filter(|_| self.eat(";")) else {
-                    return SubsetEnd::Stopped;
-                };
-                let Some(opens_instruction) = self.include_parameter(name, parameter_depth) else {
-                    return SubsetEnd::Stopped;
-                };
-                if opens_instruction && self.until("?>").is_none() {
-                    return SubsetEnd::InInstruction;
+                match self.name().filter(|_| self.eat(";")) {
+                    Some(name) => self.include_parameter(name, parameter_depth),
+                    None => SubsetEnd::Failed,
                 }
-                true
-            } else if self.eat("<!ATTLIST") {
-                self.markup_declaration(true)
-            } else if self.eat("<!ENTITY") {
-                self.entity_declaration()
-            } else if self.eat("<!ELEMENT") || self.eat("<!NOTATION") {
-                self.markup_declaration(false)
             } else {
-                false
+                let read = if self.eat("<!ATTLIST") {
+                    self.markup_declaration(true)
+                } else if self.eat("<!ENTITY") {
+                    self.entity_declaration()
+                } else if self.eat("<!ELEMENT") || self.eat("<!NOTATION") {
+                    self.markup_declaration(false)
+                } else {
+                    false
+                };
+                if !read {
+                    return SubsetEnd::Failed;
+                }
+                continue;
             };
-            if !read {
-                return SubsetEnd::Stopped;
+            match end {
+                SubsetEnd::Complete => {}
+                SubsetEnd::InComment if self.until("--").is_some() => {
+                    if !self.eat(">") {
+                        return SubsetEnd::Failed;
+                    }
+                }
+                SubsetEnd::InInstruction if self.until("?>").is_some() => {}
+                _ => return end,
             }
         }
     }
@@ -508,6 +587,7 @@ impl<'a> Scan<'a> {
             (false, _) => Entity::General,
             (true, None) => Entity::ExternalParameter,
             (true, Some(v)) => {
+                self.declared.internal_parameters += 1;
                 let text = replacement_text(v);
                 Entity::Parameter {
                     has_percent: text.contains('%'),
@@ -522,34 +602,30 @@ impl<'a> Scan<'a> {
         self.markup_declaration(false)
     }
 
-    /// Qt 5.15.7 rejects a third level. A processing instruction can start
-    /// in a replacement and end in the surrounding subset.
-    fn include_parameter(&mut self, name: &str, parameter_depth: u8) -> Option<bool> {
-        let declarations = self.declared.names.len();
+    /// Qt can open a comment or instruction in a replacement and close it
+    /// after the reference.
+    fn include_parameter(&mut self, name: &str, parameter_depth: u8) -> SubsetEnd {
+        let declarations = self.declared.internal_parameters;
         let Some(entity) = self.declared.names.get(name) else {
-            return Some(false);
+            return SubsetEnd::Complete;
         };
-        if parameter_depth == PARAMETER_DEPTH
-            || matches!(entity, Entity::General | Entity::ExternalParameter)
-        {
-            return Some(false);
+        if matches!(entity, Entity::General | Entity::ExternalParameter) {
+            return SubsetEnd::Complete;
         }
         self.declared.may_declare_any_name = true;
-        let Entity::Parameter {
-            text,
-            has_percent,
-            scanned,
-        } = entity
-        else {
-            return Some(false);
+        let Entity::Parameter { text, scanned, .. } = entity else {
+            return SubsetEnd::Complete;
         };
-        if let Some((count, depth, result)) = scanned {
-            if !has_percent || *count == declarations && *depth == parameter_depth {
-                return Some(*result);
+        if parameter_depth >= declarations {
+            return SubsetEnd::Failed;
+        }
+        if let Some(previous) = scanned {
+            if previous.declarations == declarations && previous.depth == parameter_depth {
+                return previous.end;
             }
         }
         if text.len() > MAX_PRESET_XML_BYTES - self.declared.parameter_bytes {
-            return None;
+            return SubsetEnd::Failed;
         }
         self.declared.parameter_bytes += text.len();
         let text = Rc::clone(text);
@@ -557,12 +633,16 @@ impl<'a> Scan<'a> {
             rest: &text,
             declared: mem::take(&mut self.declared),
         };
-        let open = matches!(s.subset(parameter_depth + 1), SubsetEnd::InInstruction);
+        let end = s.subset(parameter_depth + 1);
         self.declared = s.declared;
         if let Some(Entity::Parameter { scanned, .. }) = self.declared.names.get_mut(name) {
-            *scanned = Some((declarations, parameter_depth, open));
+            *scanned = Some(ParameterScan {
+                declarations,
+                depth: parameter_depth,
+                end,
+            });
         }
-        Some(open)
+        end
     }
 
     /// The quoted values of an attribute list are attribute values. Those of
@@ -800,10 +880,10 @@ pub(super) fn qt_utf16(code: u32) -> impl Iterator<Item = u16> {
 /// attribute keeps its last value and an unknown entity reads as empty text.
 /// A text in which Krita finds no brush is [`KritaError::Malformed`], and so
 /// is one whose start tags or character data refer to an entity its document
-/// type declares before QDom's first error. The internal subset fails if
-/// copying and scanning parameter replacements takes more than
-/// [`MAX_PRESET_XML_BYTES`] bytes in total. A `text` over
-/// [`MAX_PRESET_XML_BYTES`] is [`KritaError::TooLarge`].
+/// type declares before QDom's first error. The reader checks only part
+/// of the DTD grammar (#308). It rejects the internal subset if copying
+/// and scanning parameter replacements would exceed [`MAX_PRESET_XML_BYTES`]
+/// in total. A `text` over [`MAX_PRESET_XML_BYTES`] is [`KritaError::TooLarge`].
 pub fn parse_brush_definition(text: &str) -> Result<BrushDefinition, KritaError> {
     if text.len() > MAX_PRESET_XML_BYTES {
         return Err(too_large(WHAT, text.len(), MAX_PRESET_XML_BYTES));
