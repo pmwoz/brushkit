@@ -928,6 +928,7 @@ pub(super) mod tests {
             r#"<!ENTITY % b "<!ELEMENT x ANY>"><!ENTITY % d "%b;<!ENTITY e 'v'>"> %d;"#,
             r#"<!ENTITY % b "<!ENTITY e"><!ENTITY % d "%b; 'v'>"> %d;"#,
             r#"<!ENTITY % d "%b;<!ENTITY e 'v'>"> %d;"#,
+            r#"<!ENTITY % d "<!ENTITY e "> %d; 'v'>"#,
         ] {
             assert!(
                 matches!(brush(subset), Err(KritaError::Malformed(_))),
@@ -957,6 +958,7 @@ pub(super) mod tests {
             r#"<!ENTITY % d ""> %d; %d;"#,
             r#"<!ENTITY % d "<!ENTITY f 'v'>"> %d; %d;"#,
             r#"<!ENTITY % b "<!ENTITY f"><!ENTITY % d "%b; 'v'>"> %d;"#,
+            r#"<!ENTITY % d "<!ENTITY f "> %d; 'v'>"#,
         ] {
             match brush(subset) {
                 Ok(BrushDefinition {
@@ -994,6 +996,23 @@ pub(super) mod tests {
         assert!(general(&open, "").is_ok());
         assert!(matches!(
             general(&open, "%a;"),
+            Err(KritaError::Malformed(_))
+        ));
+    }
+
+    #[test]
+    fn a_reused_split_entity_name_counts_toward_the_work_limit() {
+        let name = "e".repeat(1 << 17);
+        let read = |copies: usize| {
+            let tails = "%d; 'v'>".repeat(copies);
+            read_itxt_preset(
+                &format!(r#"<!DOCTYPE Preset [<!ENTITY % d "<!ENTITY {name} ">{tails}]>"#),
+                "",
+            )
+        };
+        assert_eq!(read(2).unwrap().name, "P");
+        assert!(matches!(
+            read(MAX_PRESET_XML_BYTES / name.len() + 1),
             Err(KritaError::Malformed(_))
         ));
     }
@@ -1463,6 +1482,14 @@ pub(super) mod tests {
             r#"<!ENTITY % a "&#38;"><!ENTITY b "%a;&#97;mp;">"#,
             r#"<!ENTITY % a "&#38;&#34;"><!ENTITY b "%a;">"#,
             r#"<!ENTITY % a "&#38;"><!ENTITY b "%a;1;">"#,
+            r#"<!ENTITY % a "<!ENTITY e 'v'>">%a;<!ENTITY % d "%a;">%d;"#,
+            r#"<!ENTITY % a "&#34;v&#34;"><!ENTITY % d "<!ENTITY e %a;>"> %d;"#,
+            r#"<!ENTITY % d "<!ENTITY e "> %d;ok>"#,
+            r#"<!ENTITY % d "<!ENTITY e "> %d;'v' junk>"#,
+            r#"<!ENTITY % d "<!ENTITY e "> %d;'v'"#,
+            r#"<!ENTITY % d "<!ENTITY e "> %d;'v'> %d; junk>"#,
+            r#"<!ENTITY % d "<!ENTITY fo"> %d;o 'v'>"#,
+            r#"<!ENTITY % d "<!ENTITY e '&#38;"> %d;amp;'>"#,
         ] {
             assert!(
                 matches!(read(subset), Err(KritaError::Malformed(_))),
@@ -1506,6 +1533,20 @@ pub(super) mod tests {
             r#"<!ENTITY % a "&#38;"><!ENTITY b "%a;#34;v%a;#34;">"#,
             r#"<!ENTITY % a "&#38;"><!ENTITY % d "<!ENTITY f '%a;amp;'>"> %d;"#,
             r#"<!ENTITY % a "x"><!ENTITY % a "&#38;"><!ENTITY b "%a;">"#,
+            r#"<!ENTITY % d "<!ENTITY e "> %d; 'v'>"#,
+            r#"<!ENTITY % b "<!ENT"><!ENTITY % d "%b;ITY e 'v'>"> %d;"#,
+            r#"<!ENTITY % d "<!ENTITY"> %d;e 'v'>"#,
+            r#"<!ENTITY % d "<!ENTITY "> %d;e 'v'> %d; f 'b'>"#,
+            r#"<!ENTITY % d "<!ENTITY e "> %d;'v'> %d; 'b'>"#,
+            r#"<!ENTITY % d "<!ENTITY e "> %d;'>'>"#,
+            r#"<!ENTITY % d "<!ENTITY e 'v"> %d;>x'>"#,
+            r#"<!ENTITY % d "<!ENTITY e SYSTEM"> %d;'x'>"#,
+            r#"<!ENTITY % d "<!ENTITY e PUBLIC 'p"> %d;x' 's'>"#,
+            r#"<!ENTITY % d "<!ENTITY e SYSTEM 'v'"> %d; >"#,
+            r#"<!ENTITY % d "<!ENTITY e SYSTEM 'x'"> %d; NDATA n>"#,
+            r#"<!ENTITY % d "<!ENTITY &#37;"> %d; b ' '>%b;"#,
+            r#"<!ENTITY % d "<!ENTITY &#37; b "> %d;' '>%b;"#,
+            r#"<!ENTITY % a "<!ENTITY e "><!ENTITY % d "&#37;a;"> %d; 'v'>"#,
         ] {
             assert_eq!(read(subset).unwrap().name, "P", "{subset:?}");
         }

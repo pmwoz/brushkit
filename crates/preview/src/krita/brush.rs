@@ -160,12 +160,13 @@ struct ParameterScan {
     end: SubsetEnd,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum SubsetEnd {
     Closed,
     Complete,
     InComment,
     InInstruction,
+    InEntity { start: Rc<str>, quote: Option<char> },
     Failed,
 }
 
@@ -602,6 +603,13 @@ impl<'a> Scan<'a> {
                 let read = if self.eat("<!ATTLIST") {
                     self.markup_declaration(true)
                 } else if self.eat("<!ENTITY") {
+                    let mut quote = None;
+                    if parameter_depth != 0 && self.entity_end(&mut quote).is_none() {
+                        return SubsetEnd::InEntity {
+                            start: self.rest.into(),
+                            quote,
+                        };
+                    }
                     self.entity_declaration()
                 } else if self.eat("<!ELEMENT") || self.eat("<!NOTATION") {
                     self.markup_declaration(false)
@@ -621,8 +629,55 @@ impl<'a> Scan<'a> {
                     }
                 }
                 SubsetEnd::InInstruction if self.until("?>").is_some() => {}
+                SubsetEnd::InEntity { start, quote } => match self.continue_entity(&start, quote) {
+                    SubsetEnd::Complete => {}
+                    end => return end,
+                },
                 _ => return end,
             }
+        }
+    }
+
+    fn entity_end(&self, quote: &mut Option<char>) -> Option<usize> {
+        for (i, c) in self.rest.char_indices() {
+            match *quote {
+                Some(q) if c == q => *quote = None,
+                None if matches!(c, '"' | '\'') => *quote = Some(c),
+                None if c == '>' => return Some(i + 1),
+                _ => {}
+            }
+        }
+        None
+    }
+
+    /// Qt inserts a space after a parameter replacement in the subset,
+    /// even inside a quoted value.
+    fn continue_entity(&mut self, start: &str, mut quote: Option<char>) -> SubsetEnd {
+        let end = self.entity_end(&mut quote);
+        let (tail, rest) = self.rest.split_at(end.unwrap_or(self.rest.len()));
+        let bytes = start.len() + 1 + tail.len();
+        if bytes > MAX_PRESET_XML_BYTES - self.declared.parameter_bytes {
+            return SubsetEnd::Failed;
+        }
+        self.declared.parameter_bytes += bytes;
+        let text = [start, " ", tail].concat();
+        self.rest = rest;
+        if end.is_none() {
+            return SubsetEnd::InEntity {
+                start: text.into(),
+                quote,
+            };
+        }
+        let mut s = Scan {
+            rest: &text,
+            declared: mem::take(&mut self.declared),
+        };
+        let read = s.entity_declaration();
+        self.declared = s.declared;
+        if read {
+            SubsetEnd::Complete
+        } else {
+            SubsetEnd::Failed
         }
     }
 
@@ -691,8 +746,8 @@ impl<'a> Scan<'a> {
         true
     }
 
-    /// Qt can open a comment or instruction in a replacement and close it
-    /// after the reference.
+    /// Qt can open a comment, instruction or entity declaration in a
+    /// replacement and close it after the reference.
     fn include_parameter(&mut self, name: &str, parameter_depth: u8) -> SubsetEnd {
         let declarations = self.declared.internal_parameters;
         let Some(entity) = self.declared.names.get(name) else {
@@ -710,7 +765,7 @@ impl<'a> Scan<'a> {
         }
         if let Some(previous) = scanned {
             if previous.declarations == declarations && previous.depth == parameter_depth {
-                return previous.end;
+                return previous.end.clone();
             }
         }
         if text.len() > MAX_PRESET_XML_BYTES - self.declared.parameter_bytes {
@@ -728,7 +783,7 @@ impl<'a> Scan<'a> {
             *scanned = Some(ParameterScan {
                 declarations,
                 depth: parameter_depth,
-                end,
+                end: end.clone(),
             });
         }
         end
