@@ -287,9 +287,15 @@ fn parse_preset(xml: &str, version: KppVersion) -> Result<Parts, KritaError> {
     let mut open: Option<(Open, usize, Text)> = None;
     loop {
         let event = reader.read_event().map_err(|e| xml::error(WHAT, e))?;
+        // QDom leaves out a reference to an entity the document type cannot
+        // declare and ends the text node there.
+        let omitted = matches!(&event, Event::GeneralRef(r)
+            if r.decode().is_ok_and(|name| entity(&name) == Some("")));
         if let Some((_, at, text)) = &mut open {
             let closes = matches!(event, Event::End(_)) && depth == *at + 1;
-            if !closes {
+            if omitted {
+                text.end_node();
+            } else if !closes {
                 text.push(&event, WHAT)?;
             }
         }
@@ -354,7 +360,7 @@ fn parse_preset(xml: &str, version: KppVersion) -> Result<Parts, KritaError> {
                     in_resources = None;
                 }
             }
-            Event::GeneralRef(r) => {
+            Event::GeneralRef(r) if !omitted => {
                 xml::reference(r, WHAT)?;
             }
             Event::PI(pi) => {
@@ -1424,6 +1430,7 @@ pub(super) mod tests {
             r#"<Preset name="&e;" paintopid="paintbrush"/>"#,
             r#"<Preset name="P" paintopid="paintbrush"><param name="&e;">v</param></Preset>"#,
             r#"<Preset name="P" paintopid="paintbrush"><resources><resource type="brushes" name="&e;" filename="t.png" md5sum="m">AAAA</resource></resources></Preset>"#,
+            r#"<Preset name="P" paintopid="paintbrush"><param name="a" type="string">x&e;y</param></Preset>"#,
         ] {
             assert!(
                 matches!(
@@ -1446,6 +1453,42 @@ pub(super) mod tests {
             assert!(
                 matches!(read(&text), Err(KritaError::Malformed(_))),
                 "{text:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_undeclared_entity_in_preset_text_is_left_out_as_qdom_reads_it() {
+        let param = |value: &str| format!(r#"<param name="a" type="string">{value}</param>"#);
+        for (value, text) in [
+            ("x&e;y", "xy"),
+            (" &e;y", "y"),
+            ("x&e; ", "x"),
+            ("x &e; y", "x  y"),
+            ("x&amp;&e;&#89;", "x&Y"),
+            ("x<![CDATA[&e;]]>y", "x&e;y"),
+        ] {
+            let params = read_itxt_preset("", &param(value)).unwrap().params;
+            assert_eq!(params["a"], ParamValue::Text(text.into()), "{value:?}");
+        }
+        let resource = r#"<resources><resource type="brushes" name="T" filename="t.png">AA&e;EC</resource></resources>"#;
+        let preset = read_itxt_preset("", resource).unwrap();
+        assert_eq!(preset.resources[0].bytes, [0, 1, 2]);
+        assert_eq!(read_itxt_preset("", "<x>x&e;y</x>").unwrap().name, "P");
+        for (prolog, value) in [
+            ("", "x&1;y"),
+            ("", "x&e"),
+            (
+                r#"<!DOCTYPE Preset [<!ENTITY % d "<!ENTITY e 'v'>"> %d;]>"#,
+                "x&e;y",
+            ),
+        ] {
+            assert!(
+                matches!(
+                    read_itxt_preset(prolog, &param(value)),
+                    Err(KritaError::Malformed(_))
+                ),
+                "{prolog}{value}"
             );
         }
     }

@@ -74,21 +74,21 @@ impl Text {
                 .push_str(&text.decode().map_err(|e| error(what, e))?),
             Event::GeneralRef(r) => self.node.push_str(&reference(r, what)?),
             Event::CData(data) => {
-                self.flush();
+                self.end_node();
                 self.out
                     .push_str(&data.decode().map_err(|e| error(what, e))?);
             }
-            _ => self.flush(),
+            _ => self.end_node(),
         }
         Ok(())
     }
 
     pub(super) fn finish(mut self) -> String {
-        self.flush();
+        self.end_node();
         self.out
     }
 
-    fn flush(&mut self) {
+    pub(super) fn end_node(&mut self) {
         if !self.node.chars().all(char::is_whitespace) {
             self.out.push_str(&self.node);
         }
