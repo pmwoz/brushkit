@@ -954,6 +954,28 @@ pub(super) mod tests {
         }
     }
 
+    #[test]
+    fn only_a_valid_instruction_can_end_outside_a_parameter_entity() {
+        for (start, reads) in [
+            ("<?xml", false),
+            ("<?xml ", false),
+            ("<?XML", false),
+            ("<?", false),
+            ("<?p<", false),
+            ("<?1", false),
+            ("<?p", true),
+            ("<?p ", true),
+            ("<?p test", true),
+            ("<?xmlfoo", true),
+        ] {
+            let subset = format!(r#"<!ENTITY % a "{start}"> %a; ?>"#);
+            let preset = read_itxt_preset(&format!("<!DOCTYPE Preset [{subset}]>"), "");
+            let brush = brush_both_ways(&format!("<!DOCTYPE x [{subset}]>{TIP}"));
+            assert_eq!(preset.is_ok(), reads, "{subset}");
+            assert_eq!(brush.is_ok(), reads, "{subset}");
+        }
+    }
+
     /// The zTXt text is Latin-1, so each byte past ASCII doubles in UTF-8.
     #[test]
     fn a_brush_over_the_limit_once_decoded_reads_as_no_brush() {

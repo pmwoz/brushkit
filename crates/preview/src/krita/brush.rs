@@ -155,6 +155,11 @@ enum SubsetEnd {
     Stopped,
 }
 
+enum InstructionError {
+    Invalid,
+    Unclosed,
+}
+
 impl Declared {
     fn is_general(&self, name: &str) -> bool {
         matches!(self.names.get(name), Some(Entity::General))
@@ -184,7 +189,7 @@ pub(super) fn qt_reads_after_root(text: &str) -> bool {
         } else if s.eat("<!--") {
             s.comment()
         } else if s.eat("<?") {
-            s.instruction(false)
+            s.instruction(false).is_ok()
         } else {
             false
         };
@@ -215,7 +220,7 @@ impl<'a> Scan<'a> {
             let read = if self.eat("<!--") {
                 self.comment()
             } else if self.eat("<?") {
-                self.instruction(at_start)
+                self.instruction(at_start).is_ok()
             } else if self.eat("<!DOCTYPE") {
                 self.doctype()
             } else {
@@ -329,16 +334,18 @@ impl<'a> Scan<'a> {
         self.until("--").is_some() && self.eat(">")
     }
 
-    fn instruction(&mut self, at_start: bool) -> bool {
-        match self.name() {
-            Some("xml") if at_start => self.declaration(),
-            Some(target) => {
-                !target.eq_ignore_ascii_case("xml")
-                    && (self.rest.starts_with('?') || self.space())
-                    && self.until("?>").is_some()
-            }
-            None => false,
+    fn instruction(&mut self, at_start: bool) -> Result<(), InstructionError> {
+        let target = self.name().ok_or(InstructionError::Invalid)?;
+        if at_start && target == "xml" && self.declaration() {
+            return Ok(());
         }
+        if target.eq_ignore_ascii_case("xml")
+            || !(self.rest.is_empty() || self.rest.starts_with('?') || self.space())
+        {
+            return Err(InstructionError::Invalid);
+        }
+        self.until("?>").ok_or(InstructionError::Unclosed)?;
+        Ok(())
     }
 
     fn declaration(&mut self) -> bool {
@@ -400,10 +407,11 @@ impl<'a> Scan<'a> {
             let read = if self.eat("<!--") {
                 self.comment()
             } else if self.eat("<?") {
-                if !self.instruction(false) {
-                    return SubsetEnd::InInstruction;
+                match self.instruction(false) {
+                    Ok(()) => true,
+                    Err(InstructionError::Invalid) => false,
+                    Err(InstructionError::Unclosed) => return SubsetEnd::InInstruction,
                 }
-                true
             } else if self.eat("%") {
                 let Some(name) = self.name().filter(|_| self.eat(";")) else {
                     return SubsetEnd::Stopped;
@@ -591,7 +599,7 @@ impl<'a> Scan<'a> {
             } else if self.eat("<![CDATA[") {
                 self.until("]]>").is_some()
             } else if self.eat("<?") {
-                self.instruction(false)
+                self.instruction(false).is_ok()
             } else if self.eat("</") {
                 let parent = open_name_starts.last().map_or("Brush", |&at| {
                     let name = &root[at as usize..];
