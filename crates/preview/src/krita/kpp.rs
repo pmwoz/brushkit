@@ -1642,6 +1642,44 @@ pub(super) mod tests {
         }
     }
 
+    /// Each expected result comes from Qt 5.15.7's `QDomDocument::setContent`
+    /// on the same preset text.
+    #[test]
+    fn character_references_in_preset_attributes_read_as_qdom_utf16_units() {
+        let read = |name: &str, inside: &str| {
+            let text = format!(r#"<Preset name="{name}" paintopid="paintbrush">{inside}</Preset>"#);
+            parse_kpp(&kpp("5.0", &text)).unwrap()
+        };
+        let param =
+            |name: &str, kind: &str| format!(r#"<param name="{name}" type="{kind}">t</param>"#);
+        for (value, text) in [
+            ("x&#65;y", "xAy"),
+            ("x&#x41;y", "xAy"),
+            ("x&#0;y", "x\0y"),
+            ("x&#xD800;y", "x\u{fffd}y"),
+        ] {
+            assert_eq!(read(value, "").name, text, "{value:?}");
+        }
+        for (name, text) in [("a&#0;b", "a\0b"), ("a&#xD800;b", "a\u{fffd}b")] {
+            let params = read("P", &param(name, "string")).params;
+            assert_eq!(params[text], ParamValue::Text("t".into()), "{name:?}");
+        }
+        let params = read("P", &param("a", "string&#0;")).params;
+        assert_eq!(params["a"], ParamValue::Text("t".into()));
+        let resource = r#"<resources><resource type="brushes" name="n&#0;" filename="f" md5sum="">YQ==</resource></resources>"#;
+        let preset = read("P", &format!("{}{resource}", param("a", "string")));
+        assert_eq!(
+            preset.resources,
+            [Resource {
+                resource_type: "brushes".into(),
+                name: "n\0".into(),
+                file_name: "f".into(),
+                md5: None,
+                bytes: b"a".to_vec(),
+            }]
+        );
+    }
+
     #[test]
     fn a_preset_ends_at_its_first_u_fffe_or_u_ffff_as_qdom_reads_it() {
         let read = |text: &str| {
