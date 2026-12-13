@@ -1039,16 +1039,23 @@ fn unused_reference_names_depend_on_the_declared_encoding() {
     }
 }
 
-/// Each expected result comes from Qt 5.15.7's `QDomDocument::setContent` on
-/// the same member text, read from a file with namespace processing for the
-/// manifest and without it for meta, as Krita 5 reads them.
 #[test]
 fn content_before_a_manifest_or_meta_root_fails_as_qdom_fails_it() {
     let manifest = manifest_listing_a(r#"m:md5sum="a""#);
     let meta = "<meta:meta><dc:title>xy</dc:title></meta:meta>";
     let open = |manifest: &str, meta: &str| {
-        Bundle::open(&bundle_with_xml(manifest.as_bytes(), meta.as_bytes()))
-            .map(|b| b.meta().elements["dc:title"].clone())
+        Bundle::open(&bundle_with_xml(manifest.as_bytes(), meta.as_bytes())).map(|b| {
+            assert_eq!(
+                b.resources(),
+                [BundleResource {
+                    resource_type: "brushes".into(),
+                    path: "brushes/a".into(),
+                    md5: "a".into(),
+                    tags: Vec::new(),
+                }]
+            );
+            b.meta().elements["dc:title"].clone()
+        })
     };
     let prefixed = |prefix: &str| {
         [
@@ -1081,6 +1088,17 @@ fn content_before_a_manifest_or_meta_root_fails_as_qdom_fails_it() {
         r#"<!DOCTYPE x [<!ENTITY e "a > b &amp; c">]>"#,
         r#"<!DOCTYPE x [<!ELEMENT x ANY><!ATTLIST x a CDATA "v"><!NOTATION n SYSTEM "s">]>"#,
         r#"<!DOCTYPE x [<!ENTITY % a "<!--"> %a; ok --> %a; <!ELEMENT x ANY> -->]>"#,
+        r#"<!DOCTYPE x [<!ATTLIST x a CDATA "a>b">]>"#,
+        r#"<!DOCTYPE x [<!NOTATION n SYSTEM "a>b">]>"#,
+        r#"<!DOCTYPE x [<!NOTATION n PUBLIC "p">]>"#,
+        r#"<!DOCTYPE x [<!ATTLIST x a (one|two) #IMPLIED>]>"#,
+        r#"<!DOCTYPE x [<!NOTATION n SYSTEM "s"><!ATTLIST x a NOTATION (n) #IMPLIED>]>"#,
+        r#"<!DOCTYPE x [<!ELEMENT x (a,b)?>]>"#,
+        r#"<!DOCTYPE x [<!ELEMENT x (a,b)*>]>"#,
+        r#"<!DOCTYPE x [<!ELEMENT x (a,b)+>]>"#,
+        r#"<!DOCTYPE x [<!ENTITY % a "<!--"> %a; ok --> %a; <!ENTITY e 'v'> --> <!ELEMENT x ANY>]>"#,
+        r#"<!DOCTYPE x [<!ENTITY % a "<!--"> %a; ok --> %a; <!ENTITY e 'v'> --> <!ELEMENT x EMPTY>]>"#,
+        r#"<!DOCTYPE x [<!ENTITY % a "<!--"> %a; ok --> %a; <!ENTITY e 'v'> --> <!ELEMENT x (a,b)>]>"#,
     ] {
         for (manifest, meta) in prefixed(prefix) {
             assert_eq!(
@@ -1135,12 +1153,8 @@ fn a_parameter_entity_can_open_two_comments_before_the_root() {
     }
 }
 
-/// Each expected result comes from Qt 5.15.7's `QDomDocument::setContent` on
-/// the same member text, read from a file with namespace processing for the
-/// manifest and without it for meta, as Krita 5 reads them. Qt expands an
-/// entity the document type declares, where brushkit fails.
 #[test]
-fn an_undeclared_entity_reads_as_empty_text_as_qdom_reads_it() {
+fn a_reference_reads_as_empty_only_if_the_name_is_undeclared() {
     let manifest = |md5: &str| manifest_listing_a(&format!(r#"m:md5sum="{md5}""#));
     let meta = |inside: &str| format!("<meta:meta>{inside}</meta:meta>");
     let title = |text: &str| meta(&format!("<dc:title>{text}</dc:title>"));
@@ -1166,6 +1180,17 @@ fn an_undeclared_entity_reads_as_empty_text_as_qdom_reads_it() {
         ("", "a&foo;b", "ab"),
         ("", "a&amp;b", "a&b"),
         (r#"<!DOCTYPE x [<!ENTITY bar "F">]>"#, "a&foo;b", "ab"),
+        (
+            r#"<!DOCTYPE x [<!ENTITY % a "<!-- ok -->"> %a;]>"#,
+            "a&foo;b",
+            "ab",
+        ),
+        (r#"<!DOCTYPE x [<!ENTITY % a " "> %a;]>"#, "a&foo;b", "ab"),
+        (
+            r#"<!DOCTYPE x [<!ENTITY % a "<!--"> %a; ok --> %a; <!ENTITY e 'v'> -->]>"#,
+            "a&foo;b",
+            "ab",
+        ),
     ] {
         for field in fields(prolog, reference) {
             assert_eq!(field.unwrap(), read, "{prolog}{reference}");
@@ -1174,6 +1199,14 @@ fn an_undeclared_entity_reads_as_empty_text_as_qdom_reads_it() {
     for (prolog, reference) in [
         ("", "a&b"),
         (r#"<!DOCTYPE x [<!ENTITY foo "F">]>"#, "a&foo;b"),
+        (
+            r#"<!DOCTYPE x [<!ENTITY % a "<!ENTITY bar 'F'>"> %a;]>"#,
+            "a&foo;b",
+        ),
+        (
+            r#"<!DOCTYPE x [<!ENTITY % a SYSTEM "x.dtd"><!ENTITY % a "<!-- ok -->"> %a;]>"#,
+            "a&foo;b",
+        ),
     ] {
         for field in fields(prolog, reference) {
             assert!(

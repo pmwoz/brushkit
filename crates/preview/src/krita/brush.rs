@@ -139,7 +139,6 @@ pub(super) fn qt_input_after_prolog(text: &str) -> Option<(&str, Declared)> {
 pub(super) struct Declared {
     names: BTreeMap<String, Entity>,
     may_declare_any_name: bool,
-    pub(super) has_unchecked_dtd_markup: bool,
     internal_parameters: u8,
     parameter_bytes: usize,
 }
@@ -167,8 +166,19 @@ enum SubsetEnd {
     Complete,
     InComment,
     InInstruction,
-    InEntity { start: Rc<str>, quote: Option<char> },
+    InDeclaration {
+        kind: Declaration,
+        start: Rc<str>,
+        quote: Option<char>,
+    },
     Failed,
+}
+
+#[derive(Clone, Copy)]
+enum Declaration {
+    Entity,
+    AttributeList,
+    Element,
 }
 
 enum InstructionError {
@@ -540,7 +550,7 @@ impl<'a> Scan<'a> {
             return false;
         }
         if self.space() && !self.rest.starts_with(['[', '>']) {
-            if !self.external_id() {
+            if !self.external_id(false) {
                 return false;
             }
             self.space();
@@ -554,7 +564,7 @@ impl<'a> Scan<'a> {
         self.eat(">")
     }
 
-    fn external_id(&mut self) -> bool {
+    fn external_id(&mut self, allow_public_only: bool) -> bool {
         if self.eat("PUBLIC") {
             if !self.space()
                 || !self
@@ -562,6 +572,10 @@ impl<'a> Scan<'a> {
                     .is_some_and(|public| !public.contains(['"', '\'']))
             {
                 return false;
+            }
+            if allow_public_only {
+                self.optional(|s| s.space() && s.quoted().is_some());
+                return true;
             }
         } else if !self.eat("SYSTEM") {
             return false;
@@ -587,6 +601,11 @@ impl<'a> Scan<'a> {
                     _ => SubsetEnd::Failed,
                 };
             }
+            if parameter_depth != 0 {
+                let comment_or_reference =
+                    self.rest.starts_with("<!--") || self.rest.starts_with('%');
+                self.declared.may_declare_any_name |= !comment_or_reference;
+            }
             let end = if self.eat("<!--") {
                 SubsetEnd::InComment
             } else if self.eat("<?") {
@@ -601,23 +620,26 @@ impl<'a> Scan<'a> {
                     None => SubsetEnd::Failed,
                 }
             } else {
-                let read = if self.eat("<!ATTLIST") {
-                    self.markup_declaration(true)
-                } else if self.eat("<!ENTITY") {
-                    let mut quote = None;
-                    if parameter_depth != 0 && self.entity_end(&mut quote).is_none() {
-                        return SubsetEnd::InEntity {
-                            start: self.rest.into(),
-                            quote,
-                        };
-                    }
-                    self.entity_declaration()
-                } else if self.eat("<!ELEMENT") || self.eat("<!NOTATION") {
-                    self.markup_declaration(false)
+                let kind = if self.eat("<!ENTITY") {
+                    Declaration::Entity
+                } else if self.eat("<!ATTLIST") {
+                    Declaration::AttributeList
+                } else if self.eat("<!ELEMENT") {
+                    Declaration::Element
+                } else if self.eat("<!NOTATION") && self.notation() {
+                    continue;
                 } else {
-                    false
+                    return SubsetEnd::Failed;
                 };
-                if !read {
+                let mut quote = None;
+                if parameter_depth != 0 && self.declaration_end(&mut quote).is_none() {
+                    return SubsetEnd::InDeclaration {
+                        kind,
+                        start: self.rest.into(),
+                        quote,
+                    };
+                }
+                if !self.declaration_body(kind) {
                     return SubsetEnd::Failed;
                 }
                 continue;
@@ -630,16 +652,18 @@ impl<'a> Scan<'a> {
                     }
                 }
                 SubsetEnd::InInstruction if self.until("?>").is_some() => {}
-                SubsetEnd::InEntity { start, quote } => match self.continue_entity(&start, quote) {
-                    SubsetEnd::Complete => {}
-                    end => return end,
-                },
+                SubsetEnd::InDeclaration { kind, start, quote } => {
+                    match self.continue_declaration(kind, &start, quote) {
+                        SubsetEnd::Complete => {}
+                        end => return end,
+                    }
+                }
                 _ => return end,
             }
         }
     }
 
-    fn entity_end(&self, quote: &mut Option<char>) -> Option<usize> {
+    fn declaration_end(&self, quote: &mut Option<char>) -> Option<usize> {
         for (i, c) in self.rest.char_indices() {
             match *quote {
                 Some(q) if c == q => *quote = None,
@@ -653,8 +677,13 @@ impl<'a> Scan<'a> {
 
     /// Qt inserts a space after a parameter replacement in the subset,
     /// even inside a quoted value.
-    fn continue_entity(&mut self, start: &str, mut quote: Option<char>) -> SubsetEnd {
-        let end = self.entity_end(&mut quote);
+    fn continue_declaration(
+        &mut self,
+        kind: Declaration,
+        start: &str,
+        mut quote: Option<char>,
+    ) -> SubsetEnd {
+        let end = self.declaration_end(&mut quote);
         let (tail, rest) = self.rest.split_at(end.unwrap_or(self.rest.len()));
         let bytes = start.len() + 1 + tail.len();
         if bytes > MAX_PRESET_XML_BYTES - self.declared.parameter_bytes {
@@ -664,7 +693,8 @@ impl<'a> Scan<'a> {
         let text = [start, " ", tail].concat();
         self.rest = rest;
         if end.is_none() {
-            return SubsetEnd::InEntity {
+            return SubsetEnd::InDeclaration {
+                kind,
                 start: text.into(),
                 quote,
             };
@@ -673,13 +703,100 @@ impl<'a> Scan<'a> {
             rest: &text,
             declared: mem::take(&mut self.declared),
         };
-        let read = s.entity_declaration();
+        let read = s.declaration_body(kind);
         self.declared = s.declared;
         if read {
             SubsetEnd::Complete
         } else {
             SubsetEnd::Failed
         }
+    }
+
+    fn declaration_body(&mut self, kind: Declaration) -> bool {
+        match kind {
+            Declaration::Entity => self.entity_declaration(),
+            Declaration::AttributeList => self.attribute_list(),
+            Declaration::Element => self.element(),
+        }
+    }
+
+    fn element(&mut self) -> bool {
+        if !(self.space() && self.name().is_some() && self.space()) {
+            return false;
+        }
+        if !self.eat("ANY") && !self.eat("EMPTY") {
+            if !self.skip_group() {
+                return false;
+            }
+            if self.rest.starts_with(['?', '*', '+']) {
+                self.rest = &self.rest[1..];
+            }
+        }
+        self.space();
+        self.eat(">")
+    }
+
+    fn skip_group(&mut self) -> bool {
+        if !self.eat("(") {
+            return false;
+        }
+        let mut depth = 1usize;
+        for (i, c) in self.rest.bytes().enumerate() {
+            match c {
+                b'(' => depth += 1,
+                b')' if depth == 1 => {
+                    self.rest = &self.rest[i + 1..];
+                    return true;
+                }
+                b')' => depth -= 1,
+                b'<' | b'>' | b'%' | b'"' | b'\'' => return false,
+                _ => {}
+            }
+        }
+        false
+    }
+
+    fn attribute_list(&mut self) -> bool {
+        if !(self.space() && self.name().is_some()) {
+            return false;
+        }
+        loop {
+            let spaced = self.space();
+            if self.eat(">") {
+                return true;
+            }
+            if !(spaced && self.name().is_some() && self.space()) {
+                return false;
+            }
+            let has_type = match self.name() {
+                Some("NOTATION") => self.space() && self.skip_group(),
+                Some(_) => true,
+                None => self.skip_group(),
+            };
+            if !has_type || !self.space() {
+                return false;
+            }
+            if self.eat("#REQUIRED") || self.eat("#IMPLIED") {
+                continue;
+            }
+            if self.eat("#FIXED") && !self.space() {
+                return false;
+            }
+            if !self
+                .quoted()
+                .is_some_and(|value| !value.contains('<') && first_bad_reference(value).is_none())
+            {
+                return false;
+            }
+        }
+    }
+
+    fn notation(&mut self) -> bool {
+        if !(self.space() && self.name().is_some() && self.space() && self.external_id(true)) {
+            return false;
+        }
+        self.space();
+        self.eat(">")
     }
 
     fn entity_declaration(&mut self) -> bool {
@@ -704,7 +821,7 @@ impl<'a> Scan<'a> {
                 return false;
             };
             Some(value)
-        } else if self.external_id() {
+        } else if self.external_id(false) {
             None
         } else {
             return false;
@@ -757,8 +874,8 @@ impl<'a> Scan<'a> {
         if matches!(entity, Entity::General | Entity::ExternalParameter) {
             return SubsetEnd::Complete;
         }
-        self.declared.may_declare_any_name = true;
         let Entity::Parameter { text, scanned, .. } = entity else {
+            self.declared.may_declare_any_name = true;
             return SubsetEnd::Complete;
         };
         if parameter_depth >= declarations {
@@ -788,27 +905,6 @@ impl<'a> Scan<'a> {
             });
         }
         end
-    }
-
-    /// The quoted values of an attribute list are attribute values. Those of
-    /// the other declarations may hold `<`. QDom fails a `%` outside them.
-    fn markup_declaration(&mut self, attribute_list: bool) -> bool {
-        self.declared.has_unchecked_dtd_markup = true;
-        loop {
-            let Some(i) = self.rest.find(['>', '<', '"', '\'', '%']) else {
-                return false;
-            };
-            self.rest = &self.rest[i..];
-            if self.eat(">") {
-                return true;
-            }
-            let quoted = self.quoted();
-            if !quoted.is_some_and(|value| {
-                !attribute_list || !value.contains('<') && first_bad_reference(value).is_none()
-            }) {
-                return false;
-            }
-        }
     }
 
     fn start_tag_completes(&mut self) -> bool {

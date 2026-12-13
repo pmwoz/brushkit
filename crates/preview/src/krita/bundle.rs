@@ -298,12 +298,7 @@ impl Entities {
         }
         let (root, declared) = qt_input_after_prolog(text)
             .ok_or_else(|| malformed(format!("{what} fails before its root")))?;
-        let input = if declared.has_unchecked_dtd_markup {
-            text
-        } else {
-            root
-        };
-        Ok((input, Self::Utf8(declared)))
+        Ok((root, Self::Utf8(declared)))
     }
 
     fn after_root(&self, text: &str, root_end: u64, what: &str) -> Result<(), KritaError> {

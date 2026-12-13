@@ -1495,6 +1495,8 @@ pub(super) mod tests {
             r#"<!ENTITY % d "<!ENTITY e "> %d;'v'> %d; junk>"#,
             r#"<!ENTITY % d "<!ENTITY fo"> %d;o 'v'>"#,
             r#"<!ENTITY % d "<!ENTITY e '&#38;"> %d;amp;'>"#,
+            "<!ELEMENT x junk>",
+            "<!ATTLIST>",
         ] {
             assert!(
                 matches!(read(subset), Err(KritaError::Malformed(_))),
@@ -1552,6 +1554,11 @@ pub(super) mod tests {
             r#"<!ENTITY % d "<!ENTITY &#37;"> %d; b ' '>%b;"#,
             r#"<!ENTITY % d "<!ENTITY &#37; b "> %d;' '>%b;"#,
             r#"<!ENTITY % a "<!ENTITY e "><!ENTITY % d "&#37;a;"> %d; 'v'>"#,
+            "<!ELEMENT x ANY>",
+            r#"<!ATTLIST x a CDATA "v">"#,
+            r#"<!ATTLIST x a CDATA #FIXED "v">"#,
+            r#"<!ENTITY % d "<!ATTLIST P a CDATA"> %d; 'x'>"#,
+            r#"<!ENTITY % d "<!ELEMENT P"> %d; ANY>"#,
         ] {
             assert_eq!(read(subset).unwrap().name, "P", "{subset:?}");
         }
