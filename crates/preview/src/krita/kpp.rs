@@ -80,24 +80,25 @@ pub struct Resource {
     pub resource_type: String,
     pub name: String,
     pub file_name: String,
-    /// The `md5sum` attribute, hex, `None` when absent or empty. The reader
-    /// does not check it against `bytes`.
+    /// The unchecked `md5sum` attribute, `None` when absent or empty.
+    /// Tip lookup uses the digest of [`Resource::bytes`] instead.
     pub md5: Option<String>,
     /// The resource file, decoded from base64.
     pub bytes: Vec<u8>,
 }
 
 impl KppPreset {
-    /// Finds the file tip among the preset's embedded `brushes`, by MD5
-    /// first and then by file name. A link with 32 hexadecimal digits
-    /// matches the MD5 of [`Resource::bytes`], as Krita computes it on import.
-    /// Other `md5sum` values match [`Resource::md5`] directly.
+    /// Finds the file tip among the preset's embedded `brushes`. The link's
+    /// `md5sum` must match the full lowercase MD5 of [`Resource::bytes`].
+    /// The linked file name breaks ties between matching brushes. If none
+    /// has that name, the first match wins. If no digest matches, the
+    /// lookup falls back to the file name.
     ///
     /// Returns `None` if the tip is not a file or the preset does not embed it.
     pub fn embedded_tip(&self) -> Option<&Resource> {
         let (md5, file_name) = self.tip_link()?;
-        md5.and_then(|md5| self.embedded_brush(|r| r.has_md5(md5)))
-            .or_else(|| self.embedded_brush(|r| !file_name.is_empty() && r.file_name == file_name))
+        md5.and_then(|md5| self.embedded_brush_with_md5(md5, file_name))
+            .or_else(|| self.embedded_brush_named(file_name))
     }
 
     /// The md5 and file name a file tip links, `None` for any other tip. An
@@ -109,21 +110,34 @@ impl KppPreset {
         }
     }
 
-    pub(super) fn embedded_brush(&self, matches: impl Fn(&Resource) -> bool) -> Option<&Resource> {
+    pub(super) fn embedded_brush_with_md5(&self, md5: &str, file_name: &str) -> Option<&Resource> {
+        let lower_hex = |b| matches!(b, b'0'..=b'9' | b'a'..=b'f');
+        if md5.len() != 32 || !md5.bytes().all(lower_hex) {
+            return None;
+        }
+
+        let matches_md5 = |r: &Resource| format!("{:x}", md5::compute(&r.bytes)) == md5;
+        let mut brushes = self.embedded_brushes();
+        let first = brushes.find(|r| matches_md5(r))?;
+        if file_name.is_empty() || first.file_name == file_name {
+            return Some(first);
+        }
+        brushes
+            .find(|r| r.file_name == file_name && matches_md5(r))
+            .or(Some(first))
+    }
+
+    pub(super) fn embedded_brush_named(&self, file_name: &str) -> Option<&Resource> {
+        if file_name.is_empty() {
+            return None;
+        }
+        self.embedded_brushes().find(|r| r.file_name == file_name)
+    }
+
+    fn embedded_brushes(&self) -> impl Iterator<Item = &Resource> {
         self.resources
             .iter()
-            .find(|r| r.resource_type == "brushes" && matches(r))
-    }
-}
-
-impl Resource {
-    pub(super) fn has_md5(&self, md5: &str) -> bool {
-        if md5.len() == 32 && md5.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return format!("{:x}", md5::compute(&self.bytes)).eq_ignore_ascii_case(md5);
-        }
-        self.md5
-            .as_deref()
-            .is_some_and(|m| m.eq_ignore_ascii_case(md5))
+            .filter(|r| r.resource_type == "brushes")
     }
 }
 
@@ -1177,16 +1191,18 @@ pub(super) mod tests {
     fn embedded_tips_match_by_md5_before_file_name() {
         let preset = parse_kpp(&kpp(
             "5.0",
-            r#"<Preset paintopid="paintbrush"><param name="brush_definition"><![CDATA[<Brush type="png_brush" filename="a.png" md5sum="22"/>]]></param><resources>
-<resource type="brushes" filename="a.png" md5sum="11">AA==</resource>
-<resource type="patterns" filename="b.png" md5sum="22">AQ==</resource>
-<resource type="brushes" filename="b.png" md5sum="22">Ag==</resource>
+            r#"<Preset paintopid="paintbrush"><param name="brush_definition"><![CDATA[<Brush type="png_brush" filename="a.png" md5sum="9e688c58a5487b8eaf69c9e1005ad0bf"/>]]></param><resources>
+<resource type="brushes" filename="a.png" md5sum="93b885adfe0da089cdf634904fd59f71">AA==</resource>
+<resource type="patterns" filename="b.png" md5sum="9e688c58a5487b8eaf69c9e1005ad0bf">Ag==</resource>
+<resource type="brushes" filename="b.png" md5sum="9e688c58a5487b8eaf69c9e1005ad0bf">Ag==</resource>
 </resources></Preset>"#,
         ))
         .unwrap();
         assert_eq!(
-            preset.embedded_tip().map(|r| r.bytes.as_slice()),
-            Some(&[2][..])
+            preset
+                .embedded_tip()
+                .map(|r| (r.resource_type.as_str(), r.bytes.as_slice())),
+            Some(("brushes", &[2][..]))
         );
     }
 
