@@ -196,11 +196,15 @@ fn resolves_tips_by_md5_then_file_name() {
 
 #[test]
 fn embedded_tips_win_over_the_bundle() {
-    let preset = r#"<Preset paintopid="paintbrush"><param name="brush_definition"><![CDATA[<Brush type="png_brush" filename="tip.png" md5sum="aa11"/>]]></param><resources><resource type="brushes" md5sum="aa11" name="tip" filename="tip.png">AQI=</resource></resources></Preset>"#;
+    let preset = r#"<Preset paintopid="paintbrush"><param name="brush_definition"><![CDATA[<Brush type="png_brush" filename="tip.png" md5sum="0cb988d042a7f28dd5fe2b55b3f5ac7a"/>]]></param><resources><resource type="brushes" md5sum="0cb988d042a7f28dd5fe2b55b3f5ac7a" name="tip" filename="tip.png">AQI=</resource></resources></Preset>"#;
     let embedded = kpp_file("5.0", preset);
     let manifest = manifest(&[
         entry("paintoppresets", "paintoppresets/E.kpp", "01"),
-        entry("brushes", "brushes/tip.png", "aa11"),
+        entry(
+            "brushes",
+            "brushes/tip.png",
+            "0cb988d042a7f28dd5fe2b55b3f5ac7a",
+        ),
     ]);
     let bytes = zip_with(&[
         ("META-INF/manifest.xml", manifest.as_bytes()),

@@ -3,6 +3,7 @@ mod common;
 use base64::Engine;
 use brushkit_preview::krita::{
     draw_tip, parse_brush_definition, parse_kpp, Bundle, KppPreset, ParamValue, Preset, Tip,
+    TipSource,
 };
 use brushkit_preview::{
     preview, Format, GrayscaleBitmap, PreviewOptions, SourceDimensions, Take, TipPreview,
@@ -56,6 +57,21 @@ fn read_kpp(bundle: &mut Bundle, path: &str) -> KppPreset {
     match bundle.read_preset(path).unwrap() {
         Preset::Kpp(preset) => preset,
         preset => panic!("{preset:?}"),
+    }
+}
+
+/// Checks that [`KppPreset::embedded_tip`], and [`Bundle::resolve_tip`] in a
+/// bundle that lists only the preset, find the embedded tip `file_name`.
+fn assert_embedded_tip(kpp: &[u8], file_name: &str, case: &str) {
+    let preset = parse_kpp(kpp).unwrap();
+    let found = preset.embedded_tip().map(|r| r.file_name.as_str());
+    assert_eq!(found, Some(file_name), "{case}");
+    let bytes = bundle(&[("paintoppresets", "paintoppresets/P.kpp", kpp)]);
+    let mut bundle = Bundle::open(&bytes).unwrap();
+    let preset = read_kpp(&mut bundle, "paintoppresets/P.kpp");
+    match bundle.resolve_tip(&preset).unwrap() {
+        Some(TipSource::Embedded(tip)) => assert_eq!(tip.file_name, file_name, "{case}"),
+        source => panic!("{case}: {source:?}"),
     }
 }
 
@@ -140,6 +156,7 @@ fn a_file_tip_is_found_embedded_or_in_the_bundle() {
 fn an_embedded_tip_is_found_by_the_md5_of_its_bytes() {
     const GRAY: &str = "a0fcc78dda6dd7545fd6126f80eb0dc8";
     const RGBA: &str = "d7087cffb2d2783468096b6ea0e01264";
+    const RGBA_UPPERCASE: &str = "D7087CFFB2D2783468096B6EA0E01264";
     let gray = gbr_file("gray", 2, 1, 1, &[0, 255]);
     let rgba = gbr_file("rgba", 1, 1, 4, &[1, 2, 3, 4]);
     let resource = |name: &str, md5: &str, bytes: &[u8]| {
@@ -153,6 +170,8 @@ fn an_embedded_tip_is_found_by_the_md5_of_its_bytes() {
         ("swapped", GRAY, [RGBA, GRAY], "gray.gbr", 2),
         ("md5 over name", RGBA, [GRAY, RGBA], "rgba.gbr", 1),
         ("md5 over name, swapped", RGBA, [RGBA, GRAY], "rgba.gbr", 1),
+        ("uppercase md5", RGBA_UPPERCASE, [GRAY, RGBA], "gray.gbr", 2),
+        ("short id", "22", ["11", "22"], "gray.gbr", 2),
     ] {
         let brush = format!(
             r#"<Brush type="gbr_brush" filename="gray.gbr" md5sum="{link}" BrushVersion="2"/>"#
@@ -162,14 +181,11 @@ fn an_embedded_tip_is_found_by_the_md5_of_its_bytes() {
             resource("gray", declared[0], &gray),
             resource("rgba", declared[1], &rgba)
         );
-        let preset = parse_kpp(&kpp_file("5.0", &preset_xml(&brush, &resources))).unwrap();
+        let kpp = kpp_file("5.0", &preset_xml(&brush, &resources));
+        let preset = parse_kpp(&kpp).unwrap();
         let declared_md5s: Vec<_> = preset.resources.iter().map(|r| r.md5.as_deref()).collect();
         assert_eq!(declared_md5s, declared.map(Some), "{case}");
-        assert_eq!(
-            preset.embedded_tip().map(|r| r.file_name.as_str()),
-            Some(file_name),
-            "{case}"
-        );
+        assert_embedded_tip(&kpp, file_name, case);
         let (tip, source) = draw_tip(&preset, None, 64);
         let tip = drawn(tip);
         assert_eq!((tip.width, tip.height), (width, 1), "{case}");

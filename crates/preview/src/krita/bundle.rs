@@ -182,6 +182,7 @@ impl<'a> Bundle<'a> {
     /// bundle written by another Krita installation can link tips that only
     /// Krita ships, and those are [`TipSource::Missing`].
     ///
+    /// An embedded brush matches the md5 as in [`KppPreset::embedded_tip`].
     /// The bundle's md5 is the one its manifest declares. Krita hashes each
     /// resource when it installs the bundle, so a tip whose manifest md5 is
     /// wrong is still found here by its file name, as long as that matches.
