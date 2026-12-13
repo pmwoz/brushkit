@@ -183,9 +183,11 @@ impl<'a> Bundle<'a> {
     /// Krita ships, and those are [`TipSource::Missing`].
     ///
     /// An embedded brush matches the md5 as in [`KppPreset::embedded_tip`].
-    /// The bundle's md5 is the one its manifest declares. Krita hashes each
-    /// resource when it installs the bundle, so a tip whose manifest md5 is
-    /// wrong is still found here by its file name, as long as that matches.
+    /// The bundle's md5 is the one its manifest declares, in upper or lower
+    /// case. A link md5 other than a full lowercase MD5 matches neither, so
+    /// that tip is found by its file name. Krita hashes each resource when it
+    /// installs the bundle, so a tip whose manifest md5 is wrong is still
+    /// found here by its file name, as long as that matches.
     pub fn resolve_tip<'p>(
         &mut self,
         preset: &'p KppPreset,

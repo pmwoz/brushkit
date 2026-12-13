@@ -35,11 +35,13 @@ fn drawn(tip: TipPreview) -> GrayscaleBitmap {
     }
 }
 
-fn bundle(listed: &[(&str, &str, &[u8])]) -> Vec<u8> {
+fn bundle(listed: &[(&str, &str, &str, &[u8])]) -> Vec<u8> {
     let entries: String = listed
         .iter()
-        .map(|(kind, path, _)| {
-            format!(r#"<m:file-entry m:media-type="{kind}" m:full-path="{path}" m:md5sum="00"/>"#)
+        .map(|(kind, path, md5, _)| {
+            format!(
+                r#"<m:file-entry m:media-type="{kind}" m:full-path="{path}" m:md5sum="{md5}"/>"#
+            )
         })
         .collect();
     let manifest = format!(
@@ -49,7 +51,7 @@ fn bundle(listed: &[(&str, &str, &[u8])]) -> Vec<u8> {
         ("META-INF/manifest.xml", manifest.as_bytes()),
         ("meta.xml", b"<meta:meta/>"),
     ];
-    members.extend(listed.iter().map(|(_, path, bytes)| (*path, *bytes)));
+    members.extend(listed.iter().map(|(_, path, _, bytes)| (*path, *bytes)));
     zip_with(&members)
 }
 
@@ -133,8 +135,8 @@ fn a_file_tip_is_found_embedded_or_in_the_bundle() {
     let kpp = kpp_file("2.2", &preset_xml(&png_tip("black.png", ""), ""));
     let black = gray_png(3, 2, 0);
     let bytes = bundle(&[
-        ("paintoppresets", "paintoppresets/P.kpp", &kpp),
-        ("brushes", "brushes/black.png", &black),
+        ("paintoppresets", "paintoppresets/P.kpp", "00", &kpp),
+        ("brushes", "brushes/black.png", "00", &black),
     ]);
     let mut bundle = Bundle::open(&bytes).unwrap();
     let preset = read_kpp(&mut bundle, "paintoppresets/P.kpp");
@@ -213,6 +215,59 @@ fn the_linked_file_name_breaks_a_tie_between_embedded_tips() {
 }
 
 #[test]
+fn a_bundle_manifest_md5_matches_only_a_valid_link() {
+    const RGBA_UPPERCASE: &str = "D7087CFFB2D2783468096B6EA0E01264";
+    let gray = gbr_file("gray", 2, 1, 1, &[0, 255]);
+    let rgba = gbr_file("rgba", 1, 1, 4, &[1, 2, 3, 4]);
+    let linking = |link: &str, resources: String, listed: &str| {
+        let brush = format!(
+            r#"<Brush type="gbr_brush" filename="gray.gbr" md5sum="{link}" BrushVersion="2"/>"#
+        );
+        let resources = format!("<resources>{resources}</resources>");
+        let kpp = kpp_file("5.0", &preset_xml(&brush, &resources));
+        bundle(&[
+            ("paintoppresets", "paintoppresets/p.kpp", "00", &kpp),
+            ("brushes", "brushes/other.gbr", listed, &rgba),
+        ])
+    };
+
+    for (case, link, declared, listed) in [
+        ("uppercase link", RGBA_UPPERCASE, [GRAY, RGBA], RGBA),
+        ("short link", "22", ["11", "22"], "22"),
+    ] {
+        let resources =
+            embedded_gbr("gray", declared[0], &gray) + &embedded_gbr("rgba", declared[1], &rgba);
+        let bytes = linking(link, resources, listed);
+        let mut bundle = Bundle::open(&bytes).unwrap();
+        let preset = read_kpp(&mut bundle, "paintoppresets/p.kpp");
+        assert_eq!(
+            bundle.resolve_tip(&preset).unwrap(),
+            Some(TipSource::Embedded(&preset.resources[0])),
+            "{case}"
+        );
+        let (tip, source) = draw_tip(&preset, Some(&mut bundle), 64);
+        let tip = drawn(tip);
+        assert_eq!((tip.width, tip.height), (2, 1), "{case}");
+        assert_eq!(tip.data, [0, 255], "{case}");
+        assert_eq!(source, SourceDimensions::new(2, 1), "{case}");
+    }
+
+    let bytes = linking(RGBA, embedded_gbr("gray", GRAY, &gray), RGBA_UPPERCASE);
+    let mut bundle = Bundle::open(&bytes).unwrap();
+    let preset = read_kpp(&mut bundle, "paintoppresets/p.kpp");
+    assert_eq!(
+        bundle.resolve_tip(&preset).unwrap(),
+        Some(TipSource::Bundled {
+            path: "brushes/other.gbr".into(),
+            bytes: rgba
+        })
+    );
+    let tip = drawn(draw_tip(&preset, Some(&mut bundle), 64).0);
+    assert_eq!((tip.width, tip.height), (1, 1));
+    assert_eq!(tip.data, [4]);
+}
+
+#[test]
 fn a_round_marker_whose_diameter_reads_as_0_has_no_ink() {
     for diameter in ["0", "abc"] {
         let bytes = kpp_file(
@@ -260,8 +315,8 @@ fn tips_drawn_past_the_preview_budget_stay_available() {
         .unwrap();
     let kpp = kpp_file("2.2", &preset_xml(&png_tip("big.png", ""), ""));
     let bytes = bundle(&[
-        ("paintoppresets", "paintoppresets/P.kpp", &kpp),
-        ("brushes", "brushes/big.png", png.get_ref()),
+        ("paintoppresets", "paintoppresets/P.kpp", "00", &kpp),
+        ("brushes", "brushes/big.png", "00", png.get_ref()),
     ]);
     let mut bundle = Bundle::open(&bytes).unwrap();
     let preset = read_kpp(&mut bundle, "paintoppresets/P.kpp");
