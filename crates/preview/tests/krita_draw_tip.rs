@@ -279,6 +279,46 @@ fn a_bundle_manifest_md5_matches_only_a_valid_link() {
 }
 
 #[test]
+fn a_renamed_bundle_copy_keeps_the_embedded_tip_on_name_fallback() {
+    let gray = gbr_file("gray", 2, 1, 1, &[0, 255]);
+    let rgba = gbr_file("rgba", 1, 1, 4, &[1, 2, 3, 4]);
+    let brushes = [("brushes/other.gbr", GRAY, gray.as_slice())];
+    for (case, link, [gray_md5, rgba_md5]) in [
+        ("uppercase link", RGBA_UPPERCASE, [GRAY, RGBA]),
+        ("short link", "22", [GRAY, RGBA]),
+        ("short link and RGBA id", "22", [GRAY, "22"]),
+        ("all short ids", "22", ["11", "22"]),
+    ] {
+        let resources =
+            embedded_gbr("gray", gray_md5, &gray) + &embedded_gbr("rgba", rgba_md5, &rgba);
+        let bytes = gbr_bundle(link, &resources, &brushes);
+        let mut bundle = Bundle::open(&bytes).unwrap();
+        let preset = read_kpp(&mut bundle, "paintoppresets/p.kpp");
+        assert!(
+            matches!(
+                bundle.resolve_tip(&preset).unwrap(),
+                Some(TipSource::Embedded(tip)) if tip.file_name == "gray.gbr" && tip.bytes == gray
+            ),
+            "{case}"
+        );
+
+        let (tip, _) = draw_tip(&preset, Some(&mut bundle), 64);
+        let set = preview(
+            &bytes,
+            Format::Bundle,
+            PreviewOptions { max_cell: 64 },
+            Take::All,
+            &mut || true,
+        )
+        .unwrap();
+        for mask in [drawn(tip), drawn(set.entries[0].tip.clone())] {
+            assert_eq!((mask.width, mask.height), (2, 1), "{case}");
+            assert_eq!(mask.data, [0, 255], "{case}");
+        }
+    }
+}
+
+#[test]
 fn a_bundle_copy_of_the_selected_tip_takes_priority() {
     let gray = gbr_file("gray", 2, 1, 1, &[0, 255]);
     let rgba = gbr_file("rgba", 1, 1, 4, &[1, 2, 3, 4]);
