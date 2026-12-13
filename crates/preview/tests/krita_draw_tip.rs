@@ -9,7 +9,7 @@ use brushkit_preview::{
     preview, Format, GrayscaleBitmap, PreviewOptions, SourceDimensions, Take, TipPreview,
     UnavailableReason, MAX_PREVIEW_BYTES,
 };
-use common::{gbr_file, gray_png, kpp_file, zip_with};
+use common::{crc32, gbr_file, gray_png, kpp_file, zip_with};
 use image::{DynamicImage, GrayImage, ImageFormat, Luma};
 
 fn preset_xml(brush: &str, rest: &str) -> String {
@@ -153,6 +153,7 @@ fn a_file_tip_is_found_embedded_or_in_the_bundle() {
 
 const GRAY: &str = "a0fcc78dda6dd7545fd6126f80eb0dc8";
 const RGBA: &str = "d7087cffb2d2783468096b6ea0e01264";
+const RGBA_UPPERCASE: &str = "D7087CFFB2D2783468096B6EA0E01264";
 
 fn embedded_gbr(name: &str, md5: &str, bytes: &[u8]) -> String {
     let data = base64::engine::general_purpose::STANDARD.encode(bytes);
@@ -163,7 +164,6 @@ fn embedded_gbr(name: &str, md5: &str, bytes: &[u8]) -> String {
 
 #[test]
 fn an_embedded_tip_is_found_by_the_md5_of_its_bytes() {
-    const RGBA_UPPERCASE: &str = "D7087CFFB2D2783468096B6EA0E01264";
     let gray = gbr_file("gray", 2, 1, 1, &[0, 255]);
     let rgba = gbr_file("rgba", 1, 1, 4, &[1, 2, 3, 4]);
     for (case, link, declared, file_name, width) in [
@@ -214,30 +214,37 @@ fn the_linked_file_name_breaks_a_tie_between_embedded_tips() {
     }
 }
 
+fn gbr_bundle(link: &str, resources: &str, brushes: &[(&str, &str, &[u8])]) -> Vec<u8> {
+    let brush = format!(
+        r#"<Brush type="gbr_brush" filename="gray.gbr" md5sum="{link}" BrushVersion="2"/>"#
+    );
+    let resources = format!("<resources>{resources}</resources>");
+    let kpp = kpp_file("5.0", &preset_xml(&brush, &resources));
+    let mut members = vec![(
+        "paintoppresets",
+        "paintoppresets/p.kpp",
+        "00",
+        kpp.as_slice(),
+    )];
+    members.extend(
+        brushes
+            .iter()
+            .map(|&(path, md5, bytes)| ("brushes", path, md5, bytes)),
+    );
+    bundle(&members)
+}
+
 #[test]
 fn a_bundle_manifest_md5_matches_only_a_valid_link() {
-    const RGBA_UPPERCASE: &str = "D7087CFFB2D2783468096B6EA0E01264";
     let gray = gbr_file("gray", 2, 1, 1, &[0, 255]);
     let rgba = gbr_file("rgba", 1, 1, 4, &[1, 2, 3, 4]);
-    let linking = |link: &str, resources: String, listed: &str| {
-        let brush = format!(
-            r#"<Brush type="gbr_brush" filename="gray.gbr" md5sum="{link}" BrushVersion="2"/>"#
-        );
-        let resources = format!("<resources>{resources}</resources>");
-        let kpp = kpp_file("5.0", &preset_xml(&brush, &resources));
-        bundle(&[
-            ("paintoppresets", "paintoppresets/p.kpp", "00", &kpp),
-            ("brushes", "brushes/other.gbr", listed, &rgba),
-        ])
-    };
-
     for (case, link, declared, listed) in [
         ("uppercase link", RGBA_UPPERCASE, [GRAY, RGBA], RGBA),
         ("short link", "22", ["11", "22"], "22"),
     ] {
         let resources =
             embedded_gbr("gray", declared[0], &gray) + &embedded_gbr("rgba", declared[1], &rgba);
-        let bytes = linking(link, resources, listed);
+        let bytes = gbr_bundle(link, &resources, &[("brushes/other.gbr", listed, &rgba)]);
         let mut bundle = Bundle::open(&bytes).unwrap();
         let preset = read_kpp(&mut bundle, "paintoppresets/p.kpp");
         assert_eq!(
@@ -252,7 +259,11 @@ fn a_bundle_manifest_md5_matches_only_a_valid_link() {
         assert_eq!(source, SourceDimensions::new(2, 1), "{case}");
     }
 
-    let bytes = linking(RGBA, embedded_gbr("gray", GRAY, &gray), RGBA_UPPERCASE);
+    let bytes = gbr_bundle(
+        RGBA,
+        &embedded_gbr("gray", GRAY, &gray),
+        &[("brushes/other.gbr", RGBA_UPPERCASE, &rgba)],
+    );
     let mut bundle = Bundle::open(&bytes).unwrap();
     let preset = read_kpp(&mut bundle, "paintoppresets/p.kpp");
     assert_eq!(
@@ -265,6 +276,129 @@ fn a_bundle_manifest_md5_matches_only_a_valid_link() {
     let tip = drawn(draw_tip(&preset, Some(&mut bundle), 64).0);
     assert_eq!((tip.width, tip.height), (1, 1));
     assert_eq!(tip.data, [4]);
+}
+
+#[test]
+fn a_bundle_copy_of_the_selected_tip_takes_priority() {
+    let gray = gbr_file("gray", 2, 1, 1, &[0, 255]);
+    let rgba = gbr_file("rgba", 1, 1, 4, &[1, 2, 3, 4]);
+    let other = gbr_file("rgba", 1, 1, 4, &[1, 2, 3, 5]);
+    let resources = embedded_gbr("gray", GRAY, &gray) + &embedded_gbr("rgba", RGBA, &rgba);
+    let check = |link, brushes: &[(&str, &str, &[u8])], copy: Option<&str>, pixels: &[u8]| {
+        let bytes = gbr_bundle(link, &resources, brushes);
+        let mut bundle = Bundle::open(&bytes).unwrap();
+        let preset = read_kpp(&mut bundle, "paintoppresets/p.kpp");
+        let embedded = preset.embedded_tip().unwrap();
+        let expected = match copy {
+            Some(path) => TipSource::Bundled {
+                path: path.into(),
+                bytes: embedded.bytes.clone(),
+            },
+            None => TipSource::Embedded(embedded),
+        };
+        assert_eq!(
+            bundle.resolve_tip(&preset).unwrap(),
+            Some(expected),
+            "{link} {copy:?}"
+        );
+        let mask = drawn(draw_tip(&preset, Some(&mut bundle), 64).0);
+        assert_eq!((mask.width, mask.height), (pixels.len() as u32, 1));
+        assert_eq!(mask.data, pixels, "{link} {copy:?}");
+    };
+
+    let path = "brushes/other.gbr";
+    let named = "brushes/gray.gbr";
+    let stale = "00000000000000000000000000000000";
+    let copy = (path, RGBA, rgba.as_slice());
+    let different = ("brushes/first.gbr", RGBA, other.as_slice());
+    check(RGBA, &[copy], Some(path), &[4]);
+    check(RGBA, &[(path, stale, &rgba)], Some(path), &[4]);
+    check(RGBA, &[different], None, &[4]);
+    let later = "brushes/second.GBR";
+    check(RGBA, &[different, (later, stale, &rgba)], Some(later), &[4]);
+    let first = ("brushes/aaa.gbr", RGBA, rgba.as_slice());
+    check(RGBA, &[first, (named, RGBA, &rgba)], Some(named), &[4]);
+    for wrong in [
+        "brushes/other.gih",
+        "brushes/other.png",
+        "brushes/other.txt",
+    ] {
+        check(RGBA, &[(wrong, RGBA, &rgba)], None, &[4]);
+    }
+    check(
+        RGBA,
+        &[("brushes/aaa.png", RGBA, &rgba), copy],
+        Some(path),
+        &[4],
+    );
+    check("22", &[(named, stale, &gray)], Some(named), &[0, 255]);
+    check("22", &[(path, stale, &gray)], None, &[0, 255]);
+    check(
+        "22",
+        &[("brushes/group/gray.gbr", stale, &gray)],
+        None,
+        &[0, 255],
+    );
+}
+
+#[test]
+fn identical_brushes_without_a_name_match_follow_kritas_install_order() {
+    let rgba = gbr_file("rgba", 1, 1, 4, &[1, 2, 3, 4]);
+    let resources = embedded_gbr("rgba", RGBA, &rgba);
+    for (winner, other) in [
+        ("brushes/aaa.gbr", "brushes/zzz.gbr"),
+        ("brushes/aaa.gbr", "brushes/group/gray.gbr"),
+        ("brushes/z/aaa.gbr", "brushes/bbb.gbr"),
+        ("brushes/aa.gbr", "brushes/a.gbr"),
+        ("brushes/tip.0010.gbr", "brushes/tip.0002.gbr"),
+    ] {
+        for paths in [[winner, other], [other, winner]] {
+            let brushes = paths.map(|p| (p, RGBA, rgba.as_slice()));
+            let bytes = gbr_bundle(RGBA, &resources, &brushes);
+            let mut bundle = Bundle::open(&bytes).unwrap();
+            let preset = read_kpp(&mut bundle, "paintoppresets/p.kpp");
+            assert_eq!(
+                bundle.resolve_tip(&preset).unwrap(),
+                Some(TipSource::Bundled {
+                    path: winner.into(),
+                    bytes: rgba.clone()
+                }),
+                "{paths:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn an_unreadable_bundle_copy_leaves_the_embedded_tip_usable() {
+    let gray = gbr_file("gray", 2, 1, 1, &[0, 255]);
+    let resources = embedded_gbr("gray", GRAY, &gray);
+    let path = "brushes/gray.gbr";
+    let mut bytes = gbr_bundle(GRAY, &resources, &[(path, GRAY, &gray)]);
+    let start = bytes.windows(gray.len()).position(|w| w == gray).unwrap();
+    bytes[start] ^= 1;
+    let mut bundle = Bundle::open(&bytes).unwrap();
+    let preset = read_kpp(&mut bundle, "paintoppresets/p.kpp");
+    assert!(bundle.read_member(path).is_err());
+    assert_eq!(
+        bundle.resolve_tip(&preset).unwrap(),
+        Some(TipSource::Embedded(&preset.resources[0]))
+    );
+}
+
+#[test]
+fn equal_size_and_crc_do_not_make_a_brush_a_copy() {
+    let gray = gbr_file("plumless", 2, 1, 1, &[0, 255]);
+    let other = gbr_file("buckeroo", 2, 1, 1, &[0, 255]);
+    assert_eq!(crc32(&gray), crc32(&other));
+    let resources = embedded_gbr("gray", "11", &gray);
+    let bytes = gbr_bundle("11", &resources, &[("brushes/gray.gbr", "00", &other)]);
+    let mut bundle = Bundle::open(&bytes).unwrap();
+    let preset = read_kpp(&mut bundle, "paintoppresets/p.kpp");
+    assert_eq!(
+        bundle.resolve_tip(&preset).unwrap(),
+        Some(TipSource::Embedded(&preset.resources[0]))
+    );
 }
 
 #[test]

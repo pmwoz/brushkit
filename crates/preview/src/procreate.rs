@@ -218,6 +218,14 @@ impl<'a> Zip<'a> {
         self.index_for_name(name).is_some()
     }
 
+    pub(crate) fn declared_size_and_crc(&self, name: &str) -> Option<(u64, u32)> {
+        let entry = self
+            .archive
+            .by_index_data(self.index_for_name(name)?)
+            .ok()?;
+        Some((entry.size(), entry.crc32()))
+    }
+
     fn index_for_name(&self, name: &str) -> Option<usize> {
         self.archive
             .index_for_name(name)

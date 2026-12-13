@@ -101,9 +101,6 @@ impl KppPreset {
             .or_else(|| self.embedded_brush_named(file_name))
     }
 
-    /// The md5 and file name a file tip links, `None` for any other tip. An
-    /// md5 other than a full lowercase MD5, or an empty file name, links
-    /// nothing.
     pub(super) fn tip_link(&self) -> Option<(Option<&str>, &str)> {
         let lower_hex = |b| matches!(b, b'0'..=b'9' | b'a'..=b'f');
         let full_md5 = |md5: &&str| md5.len() == 32 && md5.bytes().all(lower_hex);
