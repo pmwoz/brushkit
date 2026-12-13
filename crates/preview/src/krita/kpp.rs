@@ -80,26 +80,25 @@ pub struct Resource {
     pub resource_type: String,
     pub name: String,
     pub file_name: String,
-    /// The `md5sum` attribute, hex, `None` when absent or empty. The reader
-    /// does not check it against `bytes`, and tip lookups ignore it, as
-    /// Krita does.
+    /// The unchecked `md5sum` attribute, `None` when absent or empty.
+    /// Tip lookup uses the digest of [`Resource::bytes`] instead.
     pub md5: Option<String>,
     /// The resource file, decoded from base64.
     pub bytes: Vec<u8>,
 }
 
 impl KppPreset {
-    /// Finds the file tip among the preset's embedded `brushes`, by MD5
-    /// first and then by file name, as Krita does. The link's `md5sum`
-    /// matches only the lowercase hex MD5 of [`Resource::bytes`], which
-    /// Krita computes on import. Any other link, such as an uppercase or a
-    /// short one, finds the tip by file name.
+    /// Finds the file tip among the preset's embedded `brushes`. The link's
+    /// `md5sum` must match the full lowercase MD5 of [`Resource::bytes`].
+    /// The linked file name breaks ties between matching brushes. If none
+    /// has that name, the first match wins. If no digest matches, the
+    /// lookup falls back to the file name.
     ///
     /// Returns `None` if the tip is not a file or the preset does not embed it.
     pub fn embedded_tip(&self) -> Option<&Resource> {
         let (md5, file_name) = self.tip_link()?;
-        md5.and_then(|md5| self.embedded_brush(|r| r.has_md5(md5)))
-            .or_else(|| self.embedded_brush(|r| !file_name.is_empty() && r.file_name == file_name))
+        md5.and_then(|md5| self.embedded_brush_with_md5(md5, file_name))
+            .or_else(|| self.embedded_brush_named(file_name))
     }
 
     /// The md5 and file name a file tip links, `None` for any other tip. An
@@ -111,16 +110,34 @@ impl KppPreset {
         }
     }
 
-    pub(super) fn embedded_brush(&self, matches: impl Fn(&Resource) -> bool) -> Option<&Resource> {
+    pub(super) fn embedded_brush_with_md5(&self, md5: &str, file_name: &str) -> Option<&Resource> {
+        let lower_hex = |b| matches!(b, b'0'..=b'9' | b'a'..=b'f');
+        if md5.len() != 32 || !md5.bytes().all(lower_hex) {
+            return None;
+        }
+
+        let matches_md5 = |r: &Resource| format!("{:x}", md5::compute(&r.bytes)) == md5;
+        let mut brushes = self.embedded_brushes();
+        let first = brushes.find(|r| matches_md5(r))?;
+        if file_name.is_empty() || first.file_name == file_name {
+            return Some(first);
+        }
+        brushes
+            .find(|r| r.file_name == file_name && matches_md5(r))
+            .or(Some(first))
+    }
+
+    pub(super) fn embedded_brush_named(&self, file_name: &str) -> Option<&Resource> {
+        if file_name.is_empty() {
+            return None;
+        }
+        self.embedded_brushes().find(|r| r.file_name == file_name)
+    }
+
+    fn embedded_brushes(&self) -> impl Iterator<Item = &Resource> {
         self.resources
             .iter()
-            .find(|r| r.resource_type == "brushes" && matches(r))
-    }
-}
-
-impl Resource {
-    pub(super) fn has_md5(&self, md5: &str) -> bool {
-        format!("{:x}", md5::compute(&self.bytes)) == md5
+            .filter(|r| r.resource_type == "brushes")
     }
 }
 

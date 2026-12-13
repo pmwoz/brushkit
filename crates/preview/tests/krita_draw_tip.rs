@@ -60,19 +60,16 @@ fn read_kpp(bundle: &mut Bundle, path: &str) -> KppPreset {
     }
 }
 
-/// Checks that [`KppPreset::embedded_tip`], and [`Bundle::resolve_tip`] in a
-/// bundle that lists only the preset, find the embedded tip `file_name`.
-fn assert_embedded_tip(kpp: &[u8], file_name: &str, case: &str) {
-    let preset = parse_kpp(kpp).unwrap();
-    let found = preset.embedded_tip().map(|r| r.file_name.as_str());
-    assert_eq!(found, Some(file_name), "{case}");
-    let bytes = bundle(&[("paintoppresets", "paintoppresets/P.kpp", kpp)]);
+fn assert_embedded_tip(preset: &KppPreset, file_name: &str, case: &str) {
+    let tip = preset.embedded_tip().unwrap();
+    assert_eq!(tip.file_name, file_name, "{case}");
+    let bytes = bundle(&[]);
     let mut bundle = Bundle::open(&bytes).unwrap();
-    let preset = read_kpp(&mut bundle, "paintoppresets/P.kpp");
-    match bundle.resolve_tip(&preset).unwrap() {
-        Some(TipSource::Embedded(tip)) => assert_eq!(tip.file_name, file_name, "{case}"),
-        source => panic!("{case}: {source:?}"),
-    }
+    assert_eq!(
+        bundle.resolve_tip(preset).unwrap(),
+        Some(TipSource::Embedded(tip)),
+        "{case}"
+    );
 }
 
 #[test]
@@ -152,19 +149,21 @@ fn a_file_tip_is_found_embedded_or_in_the_bundle() {
     assert_eq!(source, None);
 }
 
+const GRAY: &str = "a0fcc78dda6dd7545fd6126f80eb0dc8";
+const RGBA: &str = "d7087cffb2d2783468096b6ea0e01264";
+
+fn embedded_gbr(name: &str, md5: &str, bytes: &[u8]) -> String {
+    let data = base64::engine::general_purpose::STANDARD.encode(bytes);
+    format!(
+        r#"<resource type="brushes" name="{name}" filename="{name}.gbr" md5sum="{md5}">{data}</resource>"#
+    )
+}
+
 #[test]
 fn an_embedded_tip_is_found_by_the_md5_of_its_bytes() {
-    const GRAY: &str = "a0fcc78dda6dd7545fd6126f80eb0dc8";
-    const RGBA: &str = "d7087cffb2d2783468096b6ea0e01264";
     const RGBA_UPPERCASE: &str = "D7087CFFB2D2783468096B6EA0E01264";
     let gray = gbr_file("gray", 2, 1, 1, &[0, 255]);
     let rgba = gbr_file("rgba", 1, 1, 4, &[1, 2, 3, 4]);
-    let resource = |name: &str, md5: &str, bytes: &[u8]| {
-        let data = base64::engine::general_purpose::STANDARD.encode(bytes);
-        format!(
-            r#"<resource type="brushes" name="{name}" filename="{name}.gbr" md5sum="{md5}">{data}</resource>"#
-        )
-    };
     for (case, link, declared, file_name, width) in [
         ("control", GRAY, [GRAY, RGBA], "gray.gbr", 2),
         ("swapped", GRAY, [RGBA, GRAY], "gray.gbr", 2),
@@ -178,18 +177,38 @@ fn an_embedded_tip_is_found_by_the_md5_of_its_bytes() {
         );
         let resources = format!(
             "<resources>{}{}</resources>",
-            resource("gray", declared[0], &gray),
-            resource("rgba", declared[1], &rgba)
+            embedded_gbr("gray", declared[0], &gray),
+            embedded_gbr("rgba", declared[1], &rgba)
         );
-        let kpp = kpp_file("5.0", &preset_xml(&brush, &resources));
-        let preset = parse_kpp(&kpp).unwrap();
+        let preset = parse_kpp(&kpp_file("5.0", &preset_xml(&brush, &resources))).unwrap();
         let declared_md5s: Vec<_> = preset.resources.iter().map(|r| r.md5.as_deref()).collect();
         assert_eq!(declared_md5s, declared.map(Some), "{case}");
-        assert_embedded_tip(&kpp, file_name, case);
+        assert_embedded_tip(&preset, file_name, case);
         let (tip, source) = draw_tip(&preset, None, 64);
         let tip = drawn(tip);
         assert_eq!((tip.width, tip.height), (width, 1), "{case}");
         assert_eq!(source, SourceDimensions::new(width, 1), "{case}");
+    }
+}
+
+#[test]
+fn the_linked_file_name_breaks_a_tie_between_embedded_tips() {
+    let gray = gbr_file("gray", 2, 1, 1, &[0, 255]);
+    let rgba = gbr_file("rgba", 1, 1, 4, &[1, 2, 3, 4]);
+    for (first, second) in [("gray", "copy"), ("copy", "gray")] {
+        let resources = format!(
+            "<resources>{}{}{}</resources>",
+            embedded_gbr(first, GRAY, &gray),
+            embedded_gbr(second, GRAY, &gray),
+            embedded_gbr("rgba", RGBA, &rgba)
+        );
+        for (link, expected) in [("copy", "copy"), ("gray", "gray"), ("rgba", first)] {
+            let brush = format!(
+                r#"<Brush type="gbr_brush" filename="{link}.gbr" md5sum="{GRAY}" BrushVersion="2"/>"#
+            );
+            let preset = parse_kpp(&kpp_file("5.0", &preset_xml(&brush, &resources))).unwrap();
+            assert_embedded_tip(&preset, &format!("{expected}.gbr"), link);
+        }
     }
 }
 
