@@ -8,6 +8,7 @@ use super::mypaint::{self, MyPaintPreset};
 use super::xml::{self, Text};
 use super::{malformed, too_large, KritaError};
 use crate::procreate::{Zip, ZipReadError, MAX_ENTRY_BYTES};
+use flate2::Crc;
 use quick_xml::escape::resolve_predefined_entity;
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::name::{Prefix, PrefixDeclaration};
@@ -176,16 +177,20 @@ impl<'a> Bundle<'a> {
         read(&mut self.zip, path, MAX_ENTRY_BYTES).map(Some)
     }
 
-    /// Finds the file tip of `preset` as Krita finds it: by md5 first, then by
-    /// file name, among the `brushes` resources the preset embeds and then
-    /// those of this bundle. `None` when the preset's tip is not a file. A
-    /// bundle written by another Krita installation can link tips that only
-    /// Krita ships, and those are [`TipSource::Missing`].
+    /// Finds a file tip by MD5, then by file name. For each key the search
+    /// starts with embedded brushes, then checks the bundle's listed `brushes`.
+    /// Only a full lowercase MD5 in the link participates in the digest search.
+    /// Embedded brushes use the digest of their bytes as in [`KppPreset::embedded_tip`].
+    /// The bundle uses the manifest's digest, compared without regard to case.
     ///
-    /// An embedded brush matches the md5 as in [`KppPreset::embedded_tip`].
-    /// The bundle's md5 is the one its manifest declares. Krita hashes each
-    /// resource when it installs the bundle, so a tip whose manifest md5 is
-    /// wrong is still found here by its file name, as long as that matches.
+    /// A listed brush with the same extension and bytes as the selected
+    /// embedded brush takes priority even if its manifest digest is stale.
+    /// A digest match prefers the linked name, then Krita's installation
+    /// order. A file name match requires that name relative to `brushes/`.
+    /// Unreadable copies are skipped.
+    ///
+    /// Returns `None` for a non-file tip and [`TipSource::Missing`] for a
+    /// file neither the preset nor the bundle supplies.
     pub fn resolve_tip<'p>(
         &mut self,
         preset: &'p KppPreset,
@@ -195,14 +200,14 @@ impl<'a> Bundle<'a> {
         };
         if let Some(md5) = md5 {
             if let Some(resource) = preset.embedded_brush_with_md5(md5, file_name) {
-                return Ok(Some(TipSource::Embedded(resource)));
+                return Ok(Some(self.installed_copy(resource, file_name, true)));
             }
             if let Some(path) = self.brush_path(|r| r.md5.eq_ignore_ascii_case(md5)) {
                 return self.bundled(path);
             }
         }
         if let Some(resource) = preset.embedded_brush_named(file_name) {
-            return Ok(Some(TipSource::Embedded(resource)));
+            return Ok(Some(self.installed_copy(resource, file_name, false)));
         }
         if !file_name.is_empty() {
             let named = |r: &BundleResource| r.path.rsplit('/').next() == Some(file_name);
@@ -211,6 +216,61 @@ impl<'a> Bundle<'a> {
             }
         }
         Ok(Some(TipSource::Missing))
+    }
+
+    fn installed_copy<'p>(
+        &mut self,
+        tip: &'p Resource,
+        file_name: &str,
+        by_digest: bool,
+    ) -> TipSource<'p> {
+        let Some((_, extension)) = tip.file_name.rsplit_once('.') else {
+            return TipSource::Embedded(tip);
+        };
+        let mut crc = Crc::new();
+        crc.update(&tip.bytes);
+        let declared = Some((tip.bytes.len() as u64, crc.sum()));
+        let mut best: Option<(&str, Vec<u8>)> = None;
+        for resource in &self.resources {
+            let path = resource.path.as_str();
+            let Some(name) = path.strip_prefix("brushes/") else {
+                continue;
+            };
+            let named = name == file_name;
+            if resource.resource_type != "brushes"
+                || (!named && !by_digest)
+                || !name
+                    .rsplit_once('.')
+                    .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case(extension))
+                || self.zip.declared_size_and_crc(path) != declared
+            {
+                continue;
+            }
+            if !named
+                && best
+                    .as_ref()
+                    .is_some_and(|(prev, _)| !installed_before(path, prev))
+            {
+                continue;
+            }
+            let Ok(bytes) = self.zip.read_entry_within(path, tip.bytes.len()) else {
+                continue;
+            };
+            if bytes != tip.bytes {
+                continue;
+            }
+            best = Some((path, bytes));
+            if named {
+                break;
+            }
+        }
+        match best {
+            Some((path, bytes)) => TipSource::Bundled {
+                path: path.into(),
+                bytes,
+            },
+            None => TipSource::Embedded(tip),
+        }
     }
 
     fn brush_path(&self, matches: impl Fn(&BundleResource) -> bool) -> Option<String> {
@@ -224,6 +284,33 @@ impl<'a> Bundle<'a> {
         let bytes = read(&mut self.zip, &path, MAX_ENTRY_BYTES)?;
         Ok(Some(TipSource::Bundled { path, bytes }))
     }
+}
+
+fn installed_before(path: &str, other: &str) -> bool {
+    // KisStorageVersioningHelper joins the base name and complete suffix
+    // without the first dot. Its iterator keeps the latest numbered version.
+    fn key(path: &str) -> (impl Iterator<Item = u16> + '_, i32) {
+        let name = path.strip_prefix("brushes/").unwrap_or(path);
+        let versioned = name.rmatch_indices('.').find_map(|(dot, _)| {
+            let (base, digits) = name[..dot].rsplit_once('.')?;
+            if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            Some((base, &name[dot + 1..], digits.parse().unwrap_or(0)))
+        });
+        let (base, suffix, version) = versioned.unwrap_or_else(|| {
+            let file = name.rsplit('/').next().unwrap_or(name);
+            let (base, suffix) = file.split_once('.').unwrap_or((file, ""));
+            (base, suffix, -1)
+        });
+        (base.encode_utf16().chain(suffix.encode_utf16()), version)
+    }
+
+    let (left, version) = key(path);
+    let (right, other_version) = key(other);
+    left.cmp(right)
+        .then_with(|| other_version.cmp(&version))
+        .is_lt()
 }
 
 fn read(zip: &mut Zip, path: &str, limit: usize) -> Result<Vec<u8>, KritaError> {
