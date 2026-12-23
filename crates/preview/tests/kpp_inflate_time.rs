@@ -1,17 +1,17 @@
 mod common;
 
 use std::sync::{Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use brushkit_preview::krita::parse_kpp;
 use common::{png_with_texts, text_chunk, zlib_stored};
 
 const ONE_STREAM_MAX_SLOWDOWN: u32 = 50;
 const EMPTY_STREAMS_MAX_SLOWDOWN: u32 = 10;
-/// `zlib-rs` measures 6 in debug and 11 in release, `miniz_oxide` 11 and 20.
-const CORRUPT_STREAMS_MAX_SLOWDOWN: u32 = if cfg!(debug_assertions) { 10 } else { 17 };
-const BASELINE_RUNS: usize = 20;
-const RETRY_TIME: Duration = Duration::from_secs(30);
+/// On Apple silicon `zlib-rs` measures 6 in debug and 11 in release, and
+/// `miniz_oxide` 11 and 21. On x86-64 both measure 7 or less.
+const CORRUPT_STREAMS_MAX_SLOWDOWN: u32 = if cfg!(debug_assertions) { 8 } else { 15 };
+const ROUNDS: usize = 10;
 const UNINFLATED_KEYWORD: &str = "presex";
 
 const PRESET: &str = r#"<Preset name="crafted" paintopid="paintbrush"></Preset>"#;
@@ -102,31 +102,40 @@ fn good_preset() -> Vec<u8> {
 
 static TIMING: Mutex<()> = Mutex::new(());
 
-fn fastest_parse(bytes: &[u8], runs: usize) -> Duration {
-    (0..runs)
-        .map(|_| {
-            let start = Instant::now();
-            let preset = parse_kpp(bytes).expect("parses");
-            let elapsed = start.elapsed();
-            assert_eq!(preset.name, "crafted");
-            elapsed
-        })
-        .min()
-        .expect("at least one run")
+#[cfg(unix)]
+fn thread_cpu_or_wall_time() -> Duration {
+    use nix::time::{clock_gettime, ClockId};
+    clock_gettime(ClockId::CLOCK_THREAD_CPUTIME_ID)
+        .expect("thread CPU clock")
+        .into()
+}
+
+#[cfg(not(unix))]
+fn thread_cpu_or_wall_time() -> Duration {
+    use std::{sync::LazyLock, time::Instant};
+    static START: LazyLock<Instant> = LazyLock::new(Instant::now);
+    START.elapsed()
+}
+
+fn parse_time(bytes: &[u8]) -> Duration {
+    let start = thread_cpu_or_wall_time();
+    let preset = parse_kpp(bytes).expect("parses");
+    let elapsed = thread_cpu_or_wall_time() - start;
+    assert_eq!(preset.name, "crafted");
+    elapsed
 }
 
 fn assert_linear(what: &str, max_slowdown: u32, crafted: &[u8], baseline: &[u8]) {
     assert_eq!(crafted.len(), baseline.len(), "{what}: baseline size");
     let _alone = TIMING.lock().unwrap_or_else(PoisonError::into_inner);
-    let baseline_time = fastest_parse(baseline, BASELINE_RUNS);
-    let limit = max_slowdown * baseline_time;
-    let start = Instant::now();
-    let mut crafted_time = fastest_parse(crafted, 1);
-    while crafted_time >= limit && start.elapsed() < RETRY_TIME {
-        crafted_time = crafted_time.min(fastest_parse(crafted, 1));
+    let mut baseline_time = Duration::MAX;
+    let mut crafted_time = Duration::MAX;
+    for _ in 0..ROUNDS {
+        baseline_time = baseline_time.min(parse_time(baseline));
+        crafted_time = crafted_time.min(parse_time(crafted));
     }
     assert!(
-        crafted_time < limit,
+        crafted_time < max_slowdown * baseline_time,
         "{what} took {crafted_time:?}, a same-size baseline {baseline_time:?}"
     );
 }
