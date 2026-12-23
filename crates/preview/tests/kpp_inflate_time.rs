@@ -11,6 +11,8 @@ const EMPTY_STREAMS_MAX_SLOWDOWN: u32 = 10;
 /// On Apple silicon `zlib-rs` measures 6 in debug and 11 in release, and
 /// `miniz_oxide` 11 and 21. On x86-64 both measure 7 or less.
 const CORRUPT_STREAMS_MAX_SLOWDOWN: u32 = if cfg!(debug_assertions) { 8 } else { 15 };
+const GROWTH: usize = 16;
+const GROWTH_MAX_SLOWDOWN: u32 = GROWTH as u32 / 4;
 const ROUNDS: usize = 10;
 const UNINFLATED_KEYWORD: &str = "presex";
 
@@ -127,16 +129,26 @@ fn parse_time(bytes: &[u8]) -> Duration {
 
 fn assert_linear(what: &str, max_slowdown: u32, crafted: &[u8], baseline: &[u8]) {
     assert_eq!(crafted.len(), baseline.len(), "{what}: baseline size");
+    assert_slowdown(what, max_slowdown, crafted, baseline, 1);
+}
+
+fn assert_slowdown(
+    what: &str,
+    max_slowdown: u32,
+    crafted: &[u8],
+    baseline: &[u8],
+    baseline_parses: usize,
+) {
     let _alone = TIMING.lock().unwrap_or_else(PoisonError::into_inner);
     let mut baseline_time = Duration::MAX;
     let mut crafted_time = Duration::MAX;
     for _ in 0..ROUNDS {
-        baseline_time = baseline_time.min(parse_time(baseline));
+        baseline_time = baseline_time.min((0..baseline_parses).map(|_| parse_time(baseline)).sum());
         crafted_time = crafted_time.min(parse_time(crafted));
     }
     assert!(
         crafted_time < max_slowdown * baseline_time,
-        "{what} took {crafted_time:?}, a same-size baseline {baseline_time:?}"
+        "{what} took {crafted_time:?}, {baseline_parses} baseline parses {baseline_time:?}"
     );
 }
 
@@ -190,4 +202,24 @@ fn many_corrupt_presets_after_a_good_one_inflate_in_linear_time() {
         &kpp(&[&good_preset(), &texts("preset")]),
         &kpp(&[&good_preset(), &texts(UNINFLATED_KEYWORD)]),
     );
+}
+
+#[test]
+fn many_unread_chunks_are_walked_in_linear_time() {
+    const CHUNKS: usize = 4 << 10;
+    for kind in [b"tEXt", b"zTXt", b"iTXt", b"prVt"] {
+        let file_of_distinct_chunks = |chunks| {
+            let chunks: Vec<_> = (0..chunks)
+                .flat_map(|i| text_chunk(kind, &format!("{i:06}"), &[]))
+                .collect();
+            kpp(&[&chunks, &good_preset()])
+        };
+        assert_slowdown(
+            &format!("{} unread {} chunks", GROWTH * CHUNKS, kind.escape_ascii()),
+            GROWTH_MAX_SLOWDOWN,
+            &file_of_distinct_chunks(GROWTH * CHUNKS),
+            &file_of_distinct_chunks(CHUNKS),
+            GROWTH,
+        );
+    }
 }
