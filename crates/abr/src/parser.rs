@@ -699,6 +699,13 @@ fn pair_brushes(entries: Vec<SampEntry>, desc_infos: &[BrushDescInfo]) -> Paired
 /// a Unicode name between `spacing` and `anti_aliasing` and v1 has no name
 /// field at all.
 ///
+/// Three fields of a sampled entry are skipped:
+/// - The `u32` before `spacing`, which Adobe's file format specification says
+///   to ignore.
+/// - `anti_aliasing`. The specification says Photoshop never anti-aliases a
+///   tip taller or wider than 32 pixels, and every witnessed tip is.
+/// - The `i16` bounds, which equal the `i32` rect on every witnessed entry.
+///
 /// With `defer`, every tip with pixels is deferred as a range of the input.
 /// An entry's rect, depth and compression have the samp bitmap header layout,
 /// so a `BitmapHeader` with `rect_offset` 0 decodes it.
@@ -732,7 +739,7 @@ fn parse_legacy(
         cursor
             .read_u32::<BigEndian>()
             .map_err(|_| AbrError::InvalidHeader)?;
-        cursor
+        let spacing = cursor
             .read_u16::<BigEndian>()
             .map_err(|_| AbrError::InvalidHeader)?;
 
@@ -876,7 +883,11 @@ fn parse_legacy(
                         depth,
                         data,
                     },
-                    descriptor: BrushDescriptor::default(),
+                    descriptor: BrushDescriptor {
+                        spacing_pct: Some(f64::from(spacing)),
+                        interpolation: Some(spacing > 0),
+                        ..BrushDescriptor::default()
+                    },
                     synthesized: false,
                     preset_index: None,
                 };
@@ -3856,6 +3867,41 @@ mod tests {
                 matches!(&result, Err(AbrError::Decompression(msg)) if msg == "truncated raw data"),
                 "got {result:?}"
             );
+        }
+    }
+
+    #[test]
+    fn a_legacy_brush_keeps_the_spacing_its_entry_stores() {
+        for version in [1, 2] {
+            let entry = |spacing: u16| {
+                let mut entry = legacy_entry(version, 1, 1, 8, 0, &[0xFF], None);
+                entry[10..12].copy_from_slice(&spacing.to_be_bytes());
+                entry
+            };
+            let d = legacy_stream(version, &[entry(40), entry(0)]);
+
+            for pack in [
+                parse_abr(&d).unwrap(),
+                parse_abr_deferred(&d).unwrap().pack,
+                parse_abr_all_deferred_without_patterns(&d).unwrap().pack,
+            ] {
+                let read: Vec<_> = pack
+                    .brushes
+                    .iter()
+                    .map(|b| {
+                        let d = &b.descriptor;
+                        (b.id.as_str(), d.spacing_pct, d.interpolation)
+                    })
+                    .collect();
+                assert_eq!(
+                    read,
+                    [
+                        ("brush_1", Some(0.0), Some(false)),
+                        ("brush_0", Some(40.0), Some(true)),
+                    ],
+                    "v{version}"
+                );
+            }
         }
     }
 

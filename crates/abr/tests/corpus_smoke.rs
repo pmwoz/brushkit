@@ -547,3 +547,98 @@ fn every_corpus_mdsl_preset_reads_its_blend_mode_and_opacity() {
         "no corpus preset stores its blend mode only in MdSl"
     );
 }
+
+fn legacy_corpus() -> Option<Vec<(String, Vec<u8>)>> {
+    let (root, files) = corpus()?;
+    let packs = files.iter().filter_map(|path| {
+        let bytes = std::fs::read(path).expect("corpus file is readable");
+        let name = path.strip_prefix(&root).unwrap_or(path).display();
+        matches!(bytes.get(..2), Some([0, 1 | 2])).then(|| (name.to_string(), bytes))
+    });
+    Some(packs.collect())
+}
+
+struct LegacyEntry {
+    spacing: u16,
+    short_bounds: [i32; 4],
+    bounds: [i32; 4],
+}
+
+fn sampled_legacy_entries(bytes: &[u8]) -> Vec<LegacyEntry> {
+    let u16_at = |at: usize| u16::from_be_bytes(bytes[at..at + 2].try_into().unwrap());
+    let u32_at = |at: usize| u32::from_be_bytes(bytes[at..at + 4].try_into().unwrap());
+    let mut entries = Vec::new();
+    let mut at = 4;
+    for _ in 0..u16_at(2) {
+        let mut end = at + 6 + u32_at(at + 2) as usize;
+        if u16_at(at) == 2 {
+            let name_len = match u16_at(0) {
+                2 => 4 + 2 * u32_at(at + 12) as usize,
+                _ => 0,
+            };
+            let short_bounds = at + 13 + name_len;
+            let bounds = short_bounds + 8;
+            let entry = LegacyEntry {
+                spacing: u16_at(at + 10),
+                short_bounds: [0, 2, 4, 6].map(|i| i32::from(u16_at(short_bounds + i) as i16)),
+                bounds: [0, 4, 8, 12].map(|i| u32_at(bounds + i) as i32),
+            };
+            let raw = bytes[bounds + 18] == 0;
+            if raw {
+                let [top, left, bottom, right] = entry.bounds;
+                let bytes_per_pixel = usize::from(u16_at(bounds + 16)) / 8;
+                let pixels = (bottom - top) as usize * (right - left) as usize * bytes_per_pixel;
+                end = end.max(bounds + 19 + pixels);
+            }
+            entries.push(entry);
+        }
+        at = end;
+    }
+    entries
+}
+
+#[test]
+fn legacy_corpus_brushes_read_the_spacing_their_entries_store() {
+    let Some(packs) = legacy_corpus() else {
+        println!("skip: BRUSHKIT_CORPUS_DIR unset");
+        return;
+    };
+    let mut checked = 0;
+    for (name, bytes) in &packs {
+        let pack = brushkit_abr::parse_abr(bytes).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let entries = sampled_legacy_entries(bytes);
+        assert_eq!(pack.sampled_brushes.len(), entries.len(), "{name}");
+        for brush in &pack.brushes {
+            let entry: usize = brush.id["brush_".len()..].parse().expect("an entry index");
+            let spacing = entries[entry].spacing;
+            assert_eq!(
+                (brush.descriptor.spacing_pct, brush.descriptor.interpolation),
+                (Some(f64::from(spacing)), Some(spacing > 0)),
+                "{name}: {}",
+                brush.id
+            );
+            checked += 1;
+        }
+    }
+    println!("{checked} v1/v2 brush(es) read their stored spacing");
+    assert!(checked > 0, "no corpus pack is v1 or v2");
+}
+
+#[test]
+fn legacy_corpus_entries_repeat_their_bounds_and_hold_tips_over_32_px() {
+    let Some(packs) = legacy_corpus() else {
+        println!("skip: BRUSHKIT_CORPUS_DIR unset");
+        return;
+    };
+    let mut checked = 0;
+    for (name, bytes) in &packs {
+        for (i, entry) in sampled_legacy_entries(bytes).iter().enumerate() {
+            assert_eq!(entry.short_bounds, entry.bounds, "{name}: entry {i}");
+            let [top, left, bottom, right] = entry.bounds;
+            assert!((bottom - top).max(right - left) > 32, "{name}: entry {i}");
+            checked += 1;
+        }
+    }
+    println!("{checked} v1/v2 entries checked");
+    assert!(checked > 0, "no corpus pack is v1 or v2");
+}

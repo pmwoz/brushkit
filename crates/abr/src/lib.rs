@@ -526,7 +526,7 @@ pub struct ToolOptions {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct BrushDescriptor {
     /// Photoshop `Spcn` — spacing as a percentage of tip diameter (e.g. `25.0`
-    /// = 25 %).
+    /// = 25 %). A v1 or v2 pack stores it in the brush's entry.
     pub spacing_pct: Option<f64>,
     /// `Some` iff the inner `Brsh` object's class id is `computedBrush` — i.e.
     /// the preset is procedural, not sampled. Present even when all four
@@ -709,7 +709,9 @@ pub struct BrushDescriptor {
     /// it. No enable flag gates it.
     pub tool_options: Option<ToolOptions>,
     /// Photoshop `Brsh/Intr` (`bool`) of the main tip, read for every inner
-    /// class. The dual brush's own `Brsh/Intr` is not read.
+    /// class. The dual brush's own `Brsh/Intr` is not read. A v1 or v2 pack has
+    /// no `Intr`. There, a stored spacing of 0 reads as `false`, because Adobe's
+    /// file format specification calls it "no spacing", and any other as `true`.
     pub interpolation: Option<bool>,
 }
 
@@ -728,7 +730,8 @@ pub struct AbrBrush {
     pub tip: TipBitmap,
     /// Per-brush dynamics extracted from the descriptor.
     /// Empty (`BrushDescriptor::default()`) when the pack carries no descriptor
-    /// for this brush (e.g. ABR v2, or a sparse/malformed descriptor).
+    /// for this brush (e.g. a sparse/malformed descriptor). A v1 or v2 brush has
+    /// only `spacing_pct` and `interpolation`, from its entry.
     pub descriptor: BrushDescriptor,
     /// `false` for every parser-emitted (sampled) brush. The converter sets it
     /// `true` for tips it synthesizes from a `computedBrush` preset.
