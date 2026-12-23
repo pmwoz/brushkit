@@ -730,7 +730,8 @@ pub struct AbrBrush {
     pub tip: TipBitmap,
     /// Per-brush dynamics extracted from the descriptor.
     /// Empty (`BrushDescriptor::default()`) when the pack carries no descriptor
-    /// for this brush (e.g. ABR v2, or a sparse/malformed descriptor).
+    /// for this brush (e.g. a sparse/malformed descriptor). A v1 or v2 brush has
+    /// only `spacing_pct` and `interpolation`, from its entry.
     pub descriptor: BrushDescriptor,
     /// `false` for every parser-emitted (sampled) brush. The converter sets it
     /// `true` for tips it synthesizes from a `computedBrush` preset.
