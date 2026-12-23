@@ -1,14 +1,17 @@
 mod common;
 
 use std::sync::{Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use brushkit_preview::krita::parse_kpp;
 use common::{png_with_texts, text_chunk, zlib_stored};
 
 const ONE_STREAM_MAX_SLOWDOWN: u32 = 50;
-const MANY_STREAMS_MAX_SLOWDOWN: u32 = 10;
-const TIMER_NOISE: Duration = Duration::from_millis(5);
+const EMPTY_STREAMS_MAX_SLOWDOWN: u32 = 10;
+/// On Apple silicon `zlib-rs` measures 6 in debug and 11 in release, and
+/// `miniz_oxide` 11 and 21. On x86-64 both measure 7 or less.
+const CORRUPT_STREAMS_MAX_SLOWDOWN: u32 = if cfg!(debug_assertions) { 8 } else { 15 };
+const ROUNDS: usize = 10;
 const UNINFLATED_KEYWORD: &str = "presex";
 
 const PRESET: &str = r#"<Preset name="crafted" paintopid="paintbrush"></Preset>"#;
@@ -99,26 +102,40 @@ fn good_preset() -> Vec<u8> {
 
 static TIMING: Mutex<()> = Mutex::new(());
 
-fn fastest_parse(bytes: &[u8]) -> Duration {
-    (0..3)
-        .map(|_| {
-            let start = Instant::now();
-            let preset = parse_kpp(bytes).expect("parses");
-            let elapsed = start.elapsed();
-            assert_eq!(preset.name, "crafted");
-            elapsed
-        })
-        .min()
-        .expect("three runs")
+#[cfg(unix)]
+fn thread_cpu_or_wall_time() -> Duration {
+    use nix::time::{clock_gettime, ClockId};
+    clock_gettime(ClockId::CLOCK_THREAD_CPUTIME_ID)
+        .expect("thread CPU clock")
+        .into()
+}
+
+#[cfg(not(unix))]
+fn thread_cpu_or_wall_time() -> Duration {
+    use std::{sync::LazyLock, time::Instant};
+    static START: LazyLock<Instant> = LazyLock::new(Instant::now);
+    START.elapsed()
+}
+
+fn parse_time(bytes: &[u8]) -> Duration {
+    let start = thread_cpu_or_wall_time();
+    let preset = parse_kpp(bytes).expect("parses");
+    let elapsed = thread_cpu_or_wall_time() - start;
+    assert_eq!(preset.name, "crafted");
+    elapsed
 }
 
 fn assert_linear(what: &str, max_slowdown: u32, crafted: &[u8], baseline: &[u8]) {
     assert_eq!(crafted.len(), baseline.len(), "{what}: baseline size");
     let _alone = TIMING.lock().unwrap_or_else(PoisonError::into_inner);
-    let baseline_time = fastest_parse(baseline);
-    let crafted_time = fastest_parse(crafted);
+    let mut baseline_time = Duration::MAX;
+    let mut crafted_time = Duration::MAX;
+    for _ in 0..ROUNDS {
+        baseline_time = baseline_time.min(parse_time(baseline));
+        crafted_time = crafted_time.min(parse_time(crafted));
+    }
     assert!(
-        crafted_time < max_slowdown * baseline_time + TIMER_NOISE,
+        crafted_time < max_slowdown * baseline_time,
         "{what} took {crafted_time:?}, a same-size baseline {baseline_time:?}"
     );
 }
@@ -155,7 +172,7 @@ fn many_empty_presets_inflate_in_linear_time() {
     };
     assert_linear(
         "empty zTXt presets",
-        MANY_STREAMS_MAX_SLOWDOWN,
+        EMPTY_STREAMS_MAX_SLOWDOWN,
         &kpp(&[&texts("preset"), &good_preset()]),
         &kpp(&[&texts(UNINFLATED_KEYWORD), &good_preset()]),
     );
@@ -169,7 +186,7 @@ fn many_corrupt_presets_after_a_good_one_inflate_in_linear_time() {
     };
     assert_linear(
         "corrupt zTXt presets after a good one",
-        MANY_STREAMS_MAX_SLOWDOWN,
+        CORRUPT_STREAMS_MAX_SLOWDOWN,
         &kpp(&[&good_preset(), &texts("preset")]),
         &kpp(&[&good_preset(), &texts(UNINFLATED_KEYWORD)]),
     );

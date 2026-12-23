@@ -78,6 +78,7 @@ dependencies = [
  "flate2",
  "image",
  "md5",
+ "nix",
  "plist",
  "png",
  "quick-xml",

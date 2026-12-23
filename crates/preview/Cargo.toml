@@ -35,6 +35,9 @@ zip.workspace = true
 # BMP tests the path through `image`'s own decoders.
 image = { workspace = true, features = ["jpeg", "bmp"] }
 
+[target.'cfg(unix)'.dev-dependencies]
+nix.workspace = true
+
 [features]
 default = ["text"]
 text = ["dep:ab_glyph"]   # the contact-sheet API; labels need a font
