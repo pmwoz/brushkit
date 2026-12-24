@@ -354,6 +354,56 @@ fn corpus_sets_a_nonzero_control_on_every_brvr_panel() {
 
 type DescriptorCheck = fn(&brushkit_abr::BrushDescriptor) -> bool;
 
+const TRANSFER_MINIMUMS: [(&str, DescriptorCheck); 5] = [
+    ("minimum_opacity_pct > 0", |d| {
+        d.minimum_opacity_pct.is_some_and(|v| v > 0.0)
+    }),
+    ("minimum_flow_pct > 0", |d| {
+        d.minimum_flow_pct.is_some_and(|v| v > 0.0)
+    }),
+    ("minimum_wetness_pct > 0", |d| {
+        d.minimum_wetness_pct.is_some_and(|v| v > 0.0)
+    }),
+    ("minimum_mix_pct > 0", |d| {
+        d.minimum_mix_pct.is_some_and(|v| v > 0.0)
+    }),
+    ("minimum_opacity_pct of 42", |d| {
+        d.minimum_opacity_pct == Some(42.0)
+    }),
+];
+
+#[test]
+fn corpus_sets_every_transfer_minimum() {
+    let Some((root, files)) = corpus() else {
+        println!("skip: BRUSHKIT_CORPUS_DIR unset");
+        return;
+    };
+    let mut presets = [0usize; TRANSFER_MINIMUMS.len()];
+    for path in &files {
+        let bytes = std::fs::read(path).expect("corpus file is readable");
+        let name = path.strip_prefix(&root).unwrap_or(path).display();
+        let all = brushkit_abr::parse_abr_all_deferred_without_patterns(&bytes)
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
+        let descriptors = all
+            .pack
+            .brushes
+            .iter()
+            .map(|b| &b.descriptor)
+            .chain(all.pack.computed_presets.iter().map(|p| &p.descriptor));
+        for d in descriptors {
+            for (count, (_, check)) in presets.iter_mut().zip(TRANSFER_MINIMUMS) {
+                if check(d) {
+                    *count += 1;
+                }
+            }
+        }
+    }
+    for ((condition, _), count) in TRANSFER_MINIMUMS.iter().zip(presets) {
+        println!("{condition}: {count} preset(s)");
+        assert!(count > 0, "no corpus preset has {condition}");
+    }
+}
+
 const NON_DEFAULT_TOOL_SETTINGS: [(&str, DescriptorCheck); 9] = [
     ("a tool other than PbTl", |d| {
         d.tool_options.as_ref().is_some_and(|t| t.tool != "PbTl")

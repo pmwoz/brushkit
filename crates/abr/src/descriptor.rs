@@ -170,8 +170,11 @@ fn parse_brush_preset_objc(cursor: &mut Cursor<&[u8]>) -> io::Result<BrushDescIn
     let mut sz_control = None;
     let mut op_control = None;
     let mut op_jitter = None;
+    let mut op_minimum = None;
     let mut flow_jitter = None;
+    let mut flow_minimum = None;
     let mut wetness_jitter = None;
+    let mut wetness_minimum = None;
     let mut flow_control = None;
     let mut wetness_control = None;
     let mut mix_control = None;
@@ -181,6 +184,7 @@ fn parse_brush_preset_objc(cursor: &mut Cursor<&[u8]>) -> io::Result<BrushDescIn
     let mut texture_depth_control = None;
     let mut color_fg_bg_control = None;
     let mut mix_jitter = None;
+    let mut mix_minimum = None;
     let mut angle_control = None;
     let mut angle_jitter = None;
     let mut scatter_jitter = None;
@@ -273,18 +277,22 @@ fn parse_brush_preset_objc(cursor: &mut Cursor<&[u8]>) -> io::Result<BrushDescIn
             let b = parse_brvr(cursor)?;
             op_control = b.control;
             op_jitter = b.jitter_pct;
+            op_minimum = b.minimum_pct;
         } else if key == "prVr" && type_tag == "Objc" {
             let b = parse_brvr(cursor)?;
             flow_jitter = b.jitter_pct;
             flow_control = b.control;
+            flow_minimum = b.minimum_pct;
         } else if key == "wtVr" && type_tag == "Objc" {
             let b = parse_brvr(cursor)?;
             wetness_jitter = b.jitter_pct;
             wetness_control = b.control;
+            wetness_minimum = b.minimum_pct;
         } else if key == "mxVr" && type_tag == "Objc" {
             let b = parse_brvr(cursor)?;
             mix_jitter = b.jitter_pct;
             mix_control = b.control;
+            mix_minimum = b.minimum_pct;
         } else if key == "angleDynamics" && type_tag == "Objc" {
             let b = parse_brvr(cursor)?;
             angle_control = b.control;
@@ -397,6 +405,7 @@ fn parse_brush_preset_objc(cursor: &mut Cursor<&[u8]>) -> io::Result<BrushDescIn
             pressure_size_control: if use_tip_dynamics { sz_control } else { None },
             pressure_opacity_control: if use_paint_dynamics { op_control } else { None },
             opacity_jitter_pct: if use_paint_dynamics { op_jitter } else { None },
+            minimum_opacity_pct: if use_paint_dynamics { op_minimum } else { None },
             flow_control: if use_paint_dynamics {
                 flow_control
             } else {
@@ -434,12 +443,27 @@ fn parse_brush_preset_objc(cursor: &mut Cursor<&[u8]>) -> io::Result<BrushDescIn
             } else {
                 None
             },
+            minimum_flow_pct: if use_paint_dynamics {
+                flow_minimum
+            } else {
+                None
+            },
             wetness_jitter_pct: if use_paint_dynamics {
                 wetness_jitter
             } else {
                 None
             },
+            minimum_wetness_pct: if use_paint_dynamics {
+                wetness_minimum
+            } else {
+                None
+            },
             mix_jitter_pct: if use_paint_dynamics { mix_jitter } else { None },
+            minimum_mix_pct: if use_paint_dynamics {
+                mix_minimum
+            } else {
+                None
+            },
             shape_angle_deg: sampled_angle_deg,
             shape_roundness_pct: sampled_roundness_pct,
             scatter_count: if use_scatter { scatter_count } else { None },
@@ -754,11 +778,12 @@ fn parse_inner_brush(cursor: &mut Cursor<&[u8]>) -> io::Result<InnerBrush> {
 }
 
 /// Parsed fields of a `brVr` dynamics block: the numeric control selector
-/// (`bVTy`) and the jitter amount (`jitter`, a `#Prc` percent). Other `brVr`
-/// keys (`fStp`, `Mnm`) are read past and ignored.
+/// (`bVTy`), the jitter amount (`jitter`, a `#Prc` percent) and the Minimum
+/// (`Mnm `, a `#Prc` percent). The `fStp` key is read past and ignored.
 struct BrVr {
     control: Option<i32>,
     jitter_pct: Option<f64>,
+    minimum_pct: Option<f64>,
 }
 
 fn parse_brvr(cursor: &mut Cursor<&[u8]>) -> io::Result<BrVr> {
@@ -768,6 +793,7 @@ fn parse_brvr(cursor: &mut Cursor<&[u8]>) -> io::Result<BrVr> {
 
     let mut control = None;
     let mut jitter_pct = None;
+    let mut minimum_pct = None;
     for _ in 0..item_count {
         let key = read_id(cursor)?;
         let type_tag = read_type_tag(cursor)?;
@@ -775,6 +801,11 @@ fn parse_brvr(cursor: &mut Cursor<&[u8]>) -> io::Result<BrVr> {
             control = Some(cursor.read_i32::<BigEndian>()?);
         } else if key == "jitter" && type_tag == "UntF" {
             jitter_pct = Some(read_unit_float(cursor)?);
+        } else if key == "Mnm " && type_tag == "UntF" {
+            let Ok(value) = read_unit_float(cursor) else {
+                break;
+            };
+            minimum_pct = Some(value);
         } else if skip_descriptor_value(cursor, &type_tag, 0).is_err() {
             break;
         }
@@ -782,6 +813,7 @@ fn parse_brvr(cursor: &mut Cursor<&[u8]>) -> io::Result<BrVr> {
     Ok(BrVr {
         control,
         jitter_pct,
+        minimum_pct,
     })
 }
 
@@ -1287,6 +1319,44 @@ mod tests {
         write_brvr(&mut buf, b"prVr", 0, 41.0);
         write_brvr(&mut buf, b"wtVr", 0, 7.0);
         write_brvr(&mut buf, b"mxVr", 0, 3.0);
+
+        buf
+    }
+
+    fn write_brvr_with_minimum(buf: &mut Vec<u8>, key: &[u8], jitter_pct: f64, minimum_pct: f64) {
+        write_brvr(buf, key, 2, jitter_pct);
+        let minimum_at = buf.len() - size_of::<f64>();
+        buf[minimum_at..].copy_from_slice(&minimum_pct.to_be_bytes());
+    }
+
+    fn build_transfer_minimums_desc_block(use_paint_dynamics: bool) -> Vec<u8> {
+        let mut buf = Vec::new();
+
+        buf.write_u32::<BigEndian>(16).unwrap();
+        buf.write_u32::<BigEndian>(1).unwrap();
+        buf.write_u16::<BigEndian>(0).unwrap();
+        buf.write_u32::<BigEndian>(0).unwrap();
+        buf.extend_from_slice(b"null");
+        buf.write_u32::<BigEndian>(1).unwrap();
+
+        buf.write_u32::<BigEndian>(0).unwrap();
+        buf.extend_from_slice(b"Brsh");
+        buf.extend_from_slice(b"VlLs");
+        buf.write_u32::<BigEndian>(1).unwrap();
+
+        buf.extend_from_slice(b"Objc");
+        buf.write_u32::<BigEndian>(1).unwrap();
+        buf.write_u16::<BigEndian>(0).unwrap();
+        buf.write_u32::<BigEndian>(11).unwrap();
+        buf.extend_from_slice(b"brushPreset");
+        buf.write_u32::<BigEndian>(6).unwrap();
+
+        write_text(&mut buf, b"Nm  ", "Transfer");
+        write_bool(&mut buf, b"usePaintDynamics", use_paint_dynamics);
+        write_brvr_with_minimum(&mut buf, b"opVr", 35.0, 42.0);
+        write_brvr_with_minimum(&mut buf, b"prVr", 41.0, 17.0);
+        write_brvr_with_minimum(&mut buf, b"wtVr", 7.0, 64.0);
+        write_brvr_with_minimum(&mut buf, b"mxVr", 3.0, 88.0);
 
         buf
     }
@@ -1945,6 +2015,47 @@ mod tests {
         assert!(infos[0].descriptor.flow_jitter_pct.is_none());
         assert!(infos[0].descriptor.wetness_jitter_pct.is_none());
         assert!(infos[0].descriptor.mix_jitter_pct.is_none());
+    }
+
+    #[test]
+    fn each_transfer_minimum_is_read_from_its_own_block() {
+        let infos = extract_all_brush_info(&build_transfer_minimums_desc_block(true));
+        assert_eq!(infos.len(), 1);
+        let d = &infos[0].descriptor;
+        assert_eq!(d.minimum_opacity_pct, Some(42.0));
+        assert_eq!(d.minimum_flow_pct, Some(17.0));
+        assert_eq!(d.minimum_wetness_pct, Some(64.0));
+        assert_eq!(d.minimum_mix_pct, Some(88.0));
+    }
+
+    #[test]
+    fn transfer_minimums_gated_off_when_paint_dynamics_false() {
+        let infos = extract_all_brush_info(&build_transfer_minimums_desc_block(false));
+        assert_eq!(infos.len(), 1);
+        let d = &infos[0].descriptor;
+        assert_eq!(d.minimum_opacity_pct, None);
+        assert_eq!(d.minimum_flow_pct, None);
+        assert_eq!(d.minimum_wetness_pct, None);
+        assert_eq!(d.minimum_mix_pct, None);
+    }
+
+    #[test]
+    fn transfer_minimum_cut_off_by_the_section_end_keeps_the_preset() {
+        let data = build_transfer_minimums_desc_block(true);
+        let value_len = b"#Prc".len() + size_of::<f64>();
+        for missing in 1..=value_len {
+            let infos = extract_all_brush_info(&data[..data.len() - missing]);
+            assert_eq!(infos.len(), 1, "{missing} byte(s) missing");
+            assert_eq!(infos[0].name, "Transfer");
+            let d = &infos[0].descriptor;
+            assert_eq!(d.opacity_jitter_pct, Some(35.0));
+            assert_eq!(d.flow_jitter_pct, Some(41.0));
+            assert_eq!(d.wetness_jitter_pct, Some(7.0));
+            assert_eq!(d.mix_jitter_pct, Some(3.0));
+            assert_eq!(d.mix_control, Some(2));
+            assert_eq!(d.minimum_wetness_pct, Some(64.0));
+            assert_eq!(d.minimum_mix_pct, None);
+        }
     }
 
     #[test]

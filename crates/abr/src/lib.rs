@@ -557,6 +557,9 @@ pub struct BrushDescriptor {
     /// Photoshop `opVr:brVr/jitter` (`#Prc`) — opacity-jitter amount, present only
     /// when `usePaintDynamics` is true.
     pub opacity_jitter_pct: Option<f64>,
+    /// Photoshop `opVr:brVr/Mnm ` (`#Prc`): the PS Transfer-panel Opacity Minimum,
+    /// present only when `usePaintDynamics` is true.
+    pub minimum_opacity_pct: Option<f64>,
     /// Photoshop `prVr:brVr/bVTy` (numeric `long` control selector), present
     /// only when `usePaintDynamics` is true.
     pub flow_control: Option<i32>,
@@ -584,12 +587,21 @@ pub struct BrushDescriptor {
     /// Photoshop `prVr:brVr/jitter` (`#Prc`) — PS Transfer-panel Flow Jitter amount,
     /// present only when `usePaintDynamics` is true.
     pub flow_jitter_pct: Option<f64>,
+    /// Photoshop `prVr:brVr/Mnm ` (`#Prc`): the PS Transfer-panel Flow Minimum,
+    /// present only when `usePaintDynamics` is true.
+    pub minimum_flow_pct: Option<f64>,
     /// Photoshop `wtVr:brVr/jitter` (`#Prc`) — PS Transfer-panel Wetness Jitter
     /// amount, present only when `usePaintDynamics` is true.
     pub wetness_jitter_pct: Option<f64>,
+    /// Photoshop `wtVr:brVr/Mnm ` (`#Prc`): the PS Transfer-panel Wetness Minimum,
+    /// present only when `usePaintDynamics` is true.
+    pub minimum_wetness_pct: Option<f64>,
     /// Photoshop `mxVr:brVr/jitter` (`#Prc`) — PS Transfer-panel Mix Jitter amount,
     /// present only when `usePaintDynamics` is true.
     pub mix_jitter_pct: Option<f64>,
+    /// Photoshop `mxVr:brVr/Mnm ` (`#Prc`): the PS Transfer-panel Mix Minimum,
+    /// present only when `usePaintDynamics` is true.
+    pub minimum_mix_pct: Option<f64>,
     /// Photoshop `Brsh:sampledBrush/Angl` (`#Ang`, degrees) — sampled-tip rotation.
     /// Distinct from `ComputedGeometry::angle_deg` (which drives computed-tip
     /// synthesis).
@@ -608,8 +620,8 @@ pub struct BrushDescriptor {
     pub count_jitter_pct: Option<f64>,
     /// Photoshop top-level `minimumDiameter` (`UntF` `#Prc`) — Shape Dynamics
     /// "Minimum Diameter", the floor a pressure-driven tip shrinks to at zero
-    /// pressure. Present only when `useTipDynamics` is true (the brVr `Mnm`
-    /// sub-key is vestigial in PS 27.8).
+    /// pressure. Present only when `useTipDynamics` is true (the `Mnm `
+    /// sub-key of `szVr:brVr` is vestigial in PS 27.8).
     pub minimum_diameter_pct: Option<f64>,
     /// Photoshop top-level `tiltScale` (`UntF` `#Prc`) — Shape Dynamics
     /// "Tilt Scale", the size factor applied while Size Jitter's control is
