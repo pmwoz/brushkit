@@ -12,7 +12,7 @@ brushkit only reads. It never writes or converts a brush file.
 
 ```toml
 [dependencies]
-brushkit = "0.16"
+brushkit = "0.17"
 ```
 
 `brushkit` re-exports `brushkit-abr` as `brushkit::abr` and
