@@ -1,13 +1,16 @@
-//! A counting global allocator for the peak-memory test binaries. A binary
-//! that includes this module holds EXACTLY ONE `#[test]`: cargo runs a
-//! binary's tests on parallel threads, so a second test would allocate
-//! underneath the measurement and corrupt every peak.
+//! A binary that includes this module holds EXACTLY ONE `#[test]`: cargo runs
+//! a binary's tests on parallel threads, so a second test would allocate
+//! underneath the measurement and corrupt every number.
+
+#![allow(dead_code)]
 
 use std::alloc::{GlobalAlloc, Layout, System};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 static CURRENT: AtomicUsize = AtomicUsize::new(0);
 static PEAK: AtomicUsize = AtomicUsize::new(0);
+/// A running total can pass 4 GiB, and `usize` is 32 bits on wasm32.
+static REQUESTED: AtomicU64 = AtomicU64::new(0);
 
 struct Counting;
 
@@ -17,6 +20,7 @@ fn record(current: usize) {
 
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        REQUESTED.fetch_add(layout.size() as u64, Ordering::Relaxed);
         let ptr = unsafe { System.alloc(layout) };
         if !ptr.is_null() {
             record(CURRENT.fetch_add(layout.size(), Ordering::Relaxed) + layout.size());
@@ -30,6 +34,7 @@ unsafe impl GlobalAlloc for Counting {
     }
 
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        REQUESTED.fetch_add(new_size as u64, Ordering::Relaxed);
         let new_ptr = unsafe { System.realloc(ptr, layout, new_size) };
         if !new_ptr.is_null() {
             if new_ptr != ptr {
@@ -62,4 +67,8 @@ pub fn peak() -> usize {
 
 pub fn live() -> usize {
     CURRENT.load(Ordering::Relaxed)
+}
+
+pub fn requested() -> u64 {
+    REQUESTED.load(Ordering::Relaxed)
 }
