@@ -194,7 +194,7 @@ fn many_empty_presets_inflate_in_linear_time() {
 }
 
 #[test]
-#[cfg_attr(not(any(unix, debug_assertions)), ignore = "needs a thread CPU clock")]
+#[cfg_attr(not(unix), ignore = "needs a thread CPU clock")]
 fn many_corrupt_presets_after_a_good_one_inflate_in_linear_time() {
     let texts = |keyword| {
         let one = ztxt(keyword, &[]);
