@@ -211,15 +211,33 @@ fn many_corrupt_presets_after_a_good_one_inflate_in_linear_time() {
 #[test]
 fn many_unread_chunks_are_walked_in_linear_time() {
     const CHUNKS: usize = 4 << 10;
-    for kind in [b"tEXt", b"zTXt", b"iTXt", b"prVt"] {
+    let cases = [
+        (b"tEXt", false),
+        (b"zTXt", false),
+        (b"iTXt", false),
+        (b"prVt", false),
+        (b"tEXt", true),
+        (b"zTXt", true),
+        (b"iTXt", true),
+    ];
+    for (kind, wrong_crc) in cases {
+        let crc = if wrong_crc { " with a wrong CRC" } else { "" };
         let file_of_distinct_chunks = |chunks| {
             let chunks: Vec<_> = (0..chunks)
-                .flat_map(|i| text_chunk(kind, &format!("{i:06}"), &[]))
+                .flat_map(|i| {
+                    let mut chunk = text_chunk(kind, &format!("{i:06}"), &[]);
+                    *chunk.last_mut().expect("a CRC") ^= u8::from(wrong_crc);
+                    chunk
+                })
                 .collect();
             kpp(&[&chunks, &good_preset()])
         };
         assert_slowdown(
-            &format!("{} unread {} chunks", GROWTH * CHUNKS, kind.escape_ascii()),
+            &format!(
+                "{} unread {} chunks{crc}",
+                GROWTH * CHUNKS,
+                kind.escape_ascii()
+            ),
             GROWTH_MAX_SLOWDOWN,
             &file_of_distinct_chunks(GROWTH * CHUNKS),
             &file_of_distinct_chunks(CHUNKS),
