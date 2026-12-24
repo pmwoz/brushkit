@@ -153,6 +153,7 @@ fn assert_slowdown(
 }
 
 #[test]
+#[cfg_attr(not(any(unix, debug_assertions)), ignore = "needs a thread CPU clock")]
 fn empty_fixed_huffman_blocks_inflate_in_linear_time() {
     let crafted = empty_blocks_then_preset(fixed_empty, 256 << 10);
     assert_linear(
@@ -164,6 +165,7 @@ fn empty_fixed_huffman_blocks_inflate_in_linear_time() {
 }
 
 #[test]
+#[cfg_attr(not(any(unix, debug_assertions)), ignore = "needs a thread CPU clock")]
 fn empty_dynamic_huffman_blocks_inflate_in_linear_time() {
     let crafted = empty_blocks_then_preset(dynamic_empty, 384 << 10);
     assert_linear(
@@ -175,6 +177,7 @@ fn empty_dynamic_huffman_blocks_inflate_in_linear_time() {
 }
 
 #[test]
+#[cfg_attr(not(any(unix, debug_assertions)), ignore = "needs a thread CPU clock")]
 fn many_empty_presets_inflate_in_linear_time() {
     // zlib's own stream of no bytes: one empty fixed-Huffman block.
     const EMPTY: [u8; 8] = [0x78, 0x9c, 0x03, 0x00, 0x00, 0x00, 0x00, 0x01];
@@ -191,6 +194,7 @@ fn many_empty_presets_inflate_in_linear_time() {
 }
 
 #[test]
+#[cfg_attr(not(any(unix, debug_assertions)), ignore = "needs a thread CPU clock")]
 fn many_corrupt_presets_after_a_good_one_inflate_in_linear_time() {
     let texts = |keyword| {
         let one = ztxt(keyword, &[]);
