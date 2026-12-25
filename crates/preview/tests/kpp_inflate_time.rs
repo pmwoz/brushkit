@@ -244,3 +244,14 @@ fn many_unread_chunks_are_walked_in_linear_time() {
         });
     }
 }
+
+#[test]
+fn many_distinct_presets_inflate_in_linear_time() {
+    let unsorted = |i| format!("{:06}", i * 20_021 % (GROWTH * CHUNKS));
+    assert_linear_in_chunks("distinct valid zTXt presets", |i| {
+        ztxt("preset", &zlib_stored(unsorted(i).as_bytes()))
+    });
+    assert_linear_in_chunks("distinct corrupt zTXt presets", |i| {
+        ztxt("preset", unsorted(i).as_bytes())
+    });
+}
