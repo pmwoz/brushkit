@@ -11,6 +11,7 @@ const EMPTY_STREAMS_MAX_SLOWDOWN: u32 = 10;
 /// On Apple silicon `zlib-rs` measures 6 in debug and 11 in release, and
 /// `miniz_oxide` 11 and 21. On x86-64 both measure 7 or less.
 const CORRUPT_STREAMS_MAX_SLOWDOWN: u32 = if cfg!(debug_assertions) { 8 } else { 15 };
+const CHUNKS: usize = 4 << 10;
 const GROWTH: usize = 16;
 const GROWTH_MAX_SLOWDOWN: u32 = GROWTH as u32 / 4;
 const ROUNDS: usize = 10;
@@ -152,6 +153,20 @@ fn assert_slowdown(
     );
 }
 
+fn assert_linear_in_chunks(what: &str, chunk: impl Fn(usize) -> Vec<u8>) {
+    let file = |chunks| {
+        let chunks: Vec<_> = (0..chunks).flat_map(&chunk).collect();
+        kpp(&[&chunks, &good_preset()])
+    };
+    assert_slowdown(
+        &format!("{} {what}", GROWTH * CHUNKS),
+        GROWTH_MAX_SLOWDOWN,
+        &file(GROWTH * CHUNKS),
+        &file(CHUNKS),
+        GROWTH,
+    );
+}
+
 #[test]
 #[cfg_attr(not(any(unix, debug_assertions)), ignore = "needs a thread CPU clock")]
 fn empty_fixed_huffman_blocks_inflate_in_linear_time() {
@@ -210,7 +225,6 @@ fn many_corrupt_presets_after_a_good_one_inflate_in_linear_time() {
 
 #[test]
 fn many_unread_chunks_are_walked_in_linear_time() {
-    const CHUNKS: usize = 4 << 10;
     let cases = [
         (b"tEXt", false),
         (b"zTXt", false),
@@ -222,26 +236,22 @@ fn many_unread_chunks_are_walked_in_linear_time() {
     ];
     for (kind, wrong_crc) in cases {
         let crc = if wrong_crc { " with a wrong CRC" } else { "" };
-        let file_of_distinct_chunks = |chunks| {
-            let chunks: Vec<_> = (0..chunks)
-                .flat_map(|i| {
-                    let mut chunk = text_chunk(kind, &format!("{i:06}"), &[]);
-                    *chunk.last_mut().expect("a CRC") ^= u8::from(wrong_crc);
-                    chunk
-                })
-                .collect();
-            kpp(&[&chunks, &good_preset()])
-        };
-        assert_slowdown(
-            &format!(
-                "{} unread {} chunks{crc}",
-                GROWTH * CHUNKS,
-                kind.escape_ascii()
-            ),
-            GROWTH_MAX_SLOWDOWN,
-            &file_of_distinct_chunks(GROWTH * CHUNKS),
-            &file_of_distinct_chunks(CHUNKS),
-            GROWTH,
-        );
+        let what = format!("unread {} chunks{crc}", kind.escape_ascii());
+        assert_linear_in_chunks(&what, |i| {
+            let mut chunk = text_chunk(kind, &format!("{i:06}"), &[]);
+            *chunk.last_mut().expect("a CRC") ^= u8::from(wrong_crc);
+            chunk
+        });
     }
+}
+
+#[test]
+fn many_distinct_presets_inflate_in_linear_time() {
+    let unsorted = |i| format!("{:06}", i * 20_021 % (GROWTH * CHUNKS));
+    assert_linear_in_chunks("distinct valid zTXt presets", |i| {
+        ztxt("preset", &zlib_stored(unsorted(i).as_bytes()))
+    });
+    assert_linear_in_chunks("distinct corrupt zTXt presets", |i| {
+        ztxt("preset", unsorted(i).as_bytes())
+    });
 }
