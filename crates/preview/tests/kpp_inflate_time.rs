@@ -180,7 +180,7 @@ fn empty_fixed_huffman_blocks_inflate_in_linear_time() {
 }
 
 #[test]
-#[cfg_attr(not(any(unix, debug_assertions)), ignore = "needs a thread CPU clock")]
+#[cfg_attr(not(unix), ignore = "needs a thread CPU clock")]
 fn empty_dynamic_huffman_blocks_inflate_in_linear_time() {
     let crafted = empty_blocks_then_preset(dynamic_empty, 384 << 10);
     assert_linear(
