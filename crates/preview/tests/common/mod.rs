@@ -117,11 +117,12 @@ fn kpp_png(version: &str, preset_chunk: &[u8; 4], preset: &[u8]) -> Vec<u8> {
 }
 
 pub fn text_chunk(kind: &[u8; 4], keyword: &str, text: &[u8]) -> Vec<u8> {
-    let mut chunk = kind.to_vec();
-    chunk.extend_from_slice(keyword.as_bytes());
-    chunk.push(0);
-    chunk.extend_from_slice(text);
-    let mut out = (chunk.len() as u32 - 4).to_be_bytes().to_vec();
+    png_chunk(kind, &[keyword.as_bytes(), &[0], text].concat())
+}
+
+pub fn png_chunk(kind: &[u8; 4], data: &[u8]) -> Vec<u8> {
+    let chunk = [kind, data].concat();
+    let mut out = (data.len() as u32).to_be_bytes().to_vec();
     out.extend_from_slice(&chunk);
     out.extend_from_slice(&crc32(&chunk).to_be_bytes());
     out
