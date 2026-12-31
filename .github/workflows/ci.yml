@@ -63,6 +63,15 @@ jobs:
       - uses: taiki-e/install-action@v2
         with: { tool: wasmtime@49.0.0 }
       - run: cargo test --workspace --target wasm32-wasip1 --no-fail-fast -- --no-capture
+  # On macos-latest, because the release failure of #446 showed there and not on ubuntu-latest.
+  test-release:
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/rust-cache
+      - run: cargo test --workspace --release
   fuzz:
     runs-on: ubuntu-latest
     timeout-minutes: 15
