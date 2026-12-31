@@ -4,7 +4,7 @@ use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use brushkit_preview::krita::parse_kpp;
-use common::{png_with_texts, text_chunk, zlib_stored};
+use common::{png_chunk, png_with_texts, text_chunk, zlib_stored};
 
 const ONE_STREAM_MAX_SLOWDOWN: u32 = 50;
 const EMPTY_STREAMS_MAX_SLOWDOWN: u32 = 10;
@@ -242,6 +242,21 @@ fn many_unread_chunks_are_walked_in_linear_time() {
             *chunk.last_mut().expect("a CRC") ^= u8::from(wrong_crc);
             chunk
         });
+    }
+
+    let no_end = |i| format!("{i:06}").into_bytes();
+    let over_79_bytes = |i| format!("{i:080}\0").into_bytes();
+    type Data = fn(usize) -> Vec<u8>;
+    let dropped: [(_, _, Data); 5] = [
+        (b"tEXt", "under 2 bytes", |i| vec![i as u8]),
+        (b"zTXt", "whose keyword has no end", no_end),
+        (b"iTXt", "whose keyword has no end", no_end),
+        (b"zTXt", "whose keyword is over 79 bytes", over_79_bytes),
+        (b"iTXt", "whose keyword is over 79 bytes", over_79_bytes),
+    ];
+    for (kind, fault, data) in dropped {
+        let what = format!("{} chunks {fault}", kind.escape_ascii());
+        assert_linear_in_chunks(&what, |i| png_chunk(kind, &data(i)));
     }
 }
 
