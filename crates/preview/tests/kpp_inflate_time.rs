@@ -223,6 +223,10 @@ fn many_corrupt_presets_after_a_good_one_inflate_in_linear_time() {
     );
 }
 
+fn unsorted(i: usize) -> String {
+    format!("{:06}", i * 20_021 % (GROWTH * CHUNKS))
+}
+
 #[test]
 fn many_unread_chunks_are_walked_in_linear_time() {
     let cases = [
@@ -244,6 +248,11 @@ fn many_unread_chunks_are_walked_in_linear_time() {
         });
     }
 
+    assert_linear_in_chunks("unread chunks in no sorted order", |i| {
+        let kind = [b"tEXt", b"zTXt", b"iTXt", b"prVt"][i % 4];
+        text_chunk(kind, &unsorted(i), &[])
+    });
+
     let no_end = |i| format!("{i:06}").into_bytes();
     let over_79_bytes = |i| format!("{i:080}\0").into_bytes();
     type Data = fn(usize) -> Vec<u8>;
@@ -262,11 +271,21 @@ fn many_unread_chunks_are_walked_in_linear_time() {
 
 #[test]
 fn many_distinct_presets_inflate_in_linear_time() {
-    let unsorted = |i| format!("{:06}", i * 20_021 % (GROWTH * CHUNKS));
     assert_linear_in_chunks("distinct valid zTXt presets", |i| {
         ztxt("preset", &zlib_stored(unsorted(i).as_bytes()))
     });
     assert_linear_in_chunks("distinct corrupt zTXt presets", |i| {
         ztxt("preset", unsorted(i).as_bytes())
     });
+    assert_linear_in_chunks(
+        "distinct zTXt presets with a wrong checksum after a good one",
+        |i| {
+            if i == 0 {
+                return good_preset();
+            }
+            let mut stream = zlib_stored(unsorted(i).as_bytes());
+            *stream.last_mut().expect("a checksum") ^= 1;
+            ztxt("preset", &stream)
+        },
+    );
 }
